@@ -83,6 +83,37 @@ def grant_project_paths(payload: dict) -> None:
                 grant(Path(image))
 
 
+def grant_suite_paths(payload: dict) -> None:
+    """Grant a suite, its chapters and every media path stored in them.
+
+    Opening a suite is an explicit user action. The chapter projects may live
+    outside the audio root (for example in a custom output folder), so the
+    normal ``grant_project_paths`` call on the suite alone is not enough.
+    """
+    grant_project_paths(payload)
+    chapters = payload.get("chapters")
+    if not isinstance(chapters, list):
+        return
+    for chapter in chapters:
+        if not isinstance(chapter, dict):
+            continue
+        for key in ("project", "image"):
+            text = str(chapter.get(key) or "").strip()
+            if text:
+                grant(Path(text))
+        project_text = str(chapter.get("project") or "").strip()
+        if not project_text:
+            continue
+        try:
+            from karaoke.project import load_project
+
+            chapter_project, _path = load_project(Path(project_text))
+            grant_project_paths(chapter_project)
+        except Exception:
+            # A missing/broken chapter is reported by suite validation later.
+            continue
+
+
 def allowed_roots() -> list[Path]:
     roots: list[Path] = []
     root = audio_root()

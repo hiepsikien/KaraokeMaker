@@ -654,6 +654,8 @@ LINE_META_KEYS = (
     "heard_text",
     "uncertain",
     "supplemented",
+    "chapter_id",
+    "chapter_start",
 )
 
 

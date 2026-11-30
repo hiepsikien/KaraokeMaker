@@ -454,6 +454,11 @@ export function MakerForm() {
         job: Job | null;
         notice?: string;
       };
+      if (data.project.kind === "suite") {
+        handledParam.current = `p:${path}`;
+        router.replace(`/suite?project=${encodeURIComponent(path)}`);
+        return true;
+      }
       setFields(fieldsFromProject(data.project));
       setHasLines(Boolean(data.project.lines?.length));
       setProjectExported(projectIsExported(data.project));

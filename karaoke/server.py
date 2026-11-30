@@ -19,7 +19,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from PIL import Image
 from pydantic import BaseModel, Field
 
-from karaoke.access import AccessError, audio_root, ensure_allowed, grant
+from karaoke.access import AccessError, audio_root, ensure_allowed, grant, grant_project_paths, grant_suite_paths
 from karaoke.cache import data_root
 from karaoke.assets import (
     ASSET_MAX_BYTES,
@@ -83,6 +83,7 @@ from karaoke.project import (
     sync_project_file,
 )
 from karaoke.settings import load_settings, public_settings, save_settings
+from karaoke.suite import load_suite, render_suite_job, validate_suite
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -175,6 +176,11 @@ class ProjectFieldsRequest(BaseModel):
     output_dir: str = ""
     cover_duration: float = 5
     image_duration: float = 8
+    chapter_gap: float = 0
+    chapter_card: dict = Field(default_factory=dict)
+    chapters: list[dict] = Field(default_factory=list)
+    kind: str = "song"
+    parent_suite: str = ""
     language: str = "vi"
     model_name: str = "small"
     device: str = "cpu"
@@ -188,6 +194,17 @@ class ProjectFieldsRequest(BaseModel):
     gemini_chunk_workers: int = 3
     align_parallel: bool = True
     project_path: str = ""
+
+
+class SuiteRenderRequest(BaseModel):
+    project_path: str = ""
+    output_dir: str = ""
+    format: str = "mp4"
+    rebuild_background: bool = False
+
+
+class ChapterInfoRequest(BaseModel):
+    path: str = ""
 
 
 class AlignRequest(BaseModel):
@@ -1195,8 +1212,10 @@ def _public_job(record: dict) -> dict:
     background = record.get("background")
     if background is None and prepared:
         background = _background_for_record(record)
+    is_suite = str(record.get("kind") or "") == "suite"
     return {
         "id": record["id"],
+        "kind": record.get("kind") or "song",
         "status": record["status"],
         "created": float(record.get("created") or 0),
         "started": float(record.get("started") or record.get("created") or 0),
@@ -1205,9 +1224,9 @@ def _public_job(record: dict) -> dict:
         "outputs": record["outputs"],
         "lines": record["lines"],
         "duration": record["duration"],
-        "export_gaps": export_gaps(prepared) if prepared else [],
+        "export_gaps": [] if is_suite else (export_gaps(prepared) if prepared else []),
         "render_percent": record.get("render_percent", 0),
-        "project_path": prepared.get("project_path") or "",
+        "project_path": prepared.get("project_path") or record.get("suite_path") or "",
         "project": record.get("project"),
         "restore": record.get("restore"),
         "background": background,
@@ -1268,6 +1287,178 @@ def create_project(body: ProjectFieldsRequest):
     except AccessError as error:
         raise HTTPException(status_code=403, detail=str(error)) from error
     return public_project(project, saved)
+
+
+@app.post("/api/suites")
+def create_suite(body: ProjectFieldsRequest):
+    """Create a suite project without touching chapter media."""
+    payload = body.model_dump()
+    payload["kind"] = "suite"
+    try:
+        project = project_from_fields(payload, status="draft")
+        if not project["title"]:
+            raise JobError("Hãy nhập tên tổ khúc.")
+        if not project["output_dir"]:
+            raise JobError("Hãy chọn thư mục xuất.")
+        output = ensure_allowed(Path(project["output_dir"]).expanduser())
+        output.mkdir(parents=True, exist_ok=True)
+        grant(output)
+        project["output_dir"] = str(output)
+        target = project_path_for(output, project["title"])
+        assert_project_path_available(target, None)
+        saved = save_project(target, project)
+        grant_suite_paths(project)
+        _remember_project(saved)
+    except JobError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    except AccessError as error:
+        raise HTTPException(status_code=403, detail=str(error)) from error
+    return public_project(project, saved)
+
+
+@app.post("/api/suites/save")
+def save_suite(body: ProjectFieldsRequest):
+    """Save shared suite fields and the ordered chapter list."""
+    path_text = str(body.project_path or "").strip()
+    if not path_text:
+        raise HTTPException(status_code=400, detail="Thiếu đường dẫn tổ khúc.")
+    try:
+        existing, source = load_suite(path_text)
+        payload = dict(existing)
+        for key in body.model_fields_set:
+            if key in {"project_path", "kind"}:
+                continue
+            payload[key] = getattr(body, key)
+        payload["kind"] = "suite"
+        project = project_from_fields(payload, status=existing.get("status") or "draft")
+        if not project["title"]:
+            raise JobError("Hãy nhập tên tổ khúc.")
+        if not project["output_dir"]:
+            raise JobError("Hãy chọn thư mục xuất.")
+        output = ensure_allowed(Path(project["output_dir"]).expanduser())
+        output.mkdir(parents=True, exist_ok=True)
+        grant(output)
+        project["output_dir"] = str(output)
+        target = project_path_for(output, project["title"])
+        assert_project_path_available(target, source)
+        saved = save_project(target, project)
+        if source.resolve() != saved.resolve() and source.is_file():
+            try:
+                source.unlink()
+            except OSError:
+                pass
+        grant_suite_paths(project)
+        _remember_project(saved)
+    except JobError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    except AccessError as error:
+        raise HTTPException(status_code=403, detail=str(error)) from error
+    return public_project(project, saved)
+
+
+@app.post("/api/suites/chapter-info")
+def suite_chapter_info(body: ChapterInfoRequest):
+    """Return the summary shown when adding an existing project to a suite."""
+    text = str(body.path or "").strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="Hãy chọn project của chương.")
+    try:
+        path = ensure_allowed(Path(text).expanduser())
+        project, source = load_project(path)
+        if str(project.get("kind") or "") == "suite":
+            raise JobError("Không thể thêm một tổ khúc làm chương.")
+        grant(source.parent)
+        grant_project_paths(project)
+    except JobError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    except AccessError as error:
+        raise HTTPException(status_code=403, detail=str(error)) from error
+    return {
+        "path": str(source),
+        "title": project.get("title") or "",
+        "artist": project.get("artist") or "",
+        "status": project.get("status") or "draft",
+        "line_count": len(project.get("lines") or []),
+        "cover_image": project.get("cover_image") or "",
+        "background_images": list(project.get("background_images") or []),
+        "has_original": bool(project.get("original_audio")),
+        "has_instrumental": bool(project.get("instrumental_audio")),
+    }
+
+
+@app.post("/api/suites/render")
+def start_suite_render(body: SuiteRenderRequest):
+    try:
+        suite, path = load_suite(body.project_path)
+        errors = validate_suite(suite)
+        if errors:
+            raise JobError(errors[0] if len(errors) == 1 else "Tổ khúc còn lỗi:\n" + "\n".join(errors))
+        output_text = str(body.output_dir or suite.get("output_dir") or "").strip()
+        if not output_text:
+            raise JobError("Hãy chọn thư mục xuất cho tổ khúc.")
+        output = ensure_allowed(Path(output_text).expanduser())
+        output.mkdir(parents=True, exist_ok=True)
+        grant(output)
+        export_format = str(body.format or "mp4").strip().lower().lstrip(".")
+        if export_format not in {"mp4", "mov", "mkv"}:
+            raise JobError("Định dạng xuất chỉ hỗ trợ mp4, mov hoặc mkv.")
+    except JobError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    except AccessError as error:
+        raise HTTPException(status_code=403, detail=str(error)) from error
+
+    job_id = uuid.uuid4().hex
+    record = {
+        "id": job_id,
+        "kind": "suite",
+        "status": "rendering",
+        "created": time.time(),
+        "started": time.time(),
+        "log": ["Bắt đầu xuất tổ khúc."],
+        "error": "",
+        "outputs": None,
+        "lines": [],
+        "duration": 0,
+        "prepared": None,
+        "project": public_project(suite, path),
+        "suite_path": str(path),
+    }
+    with _lock:
+        _prune_jobs()
+        _jobs[job_id] = record
+
+    def log(message: str) -> None:
+        with _lock:
+            record["log"].append(message)
+
+    def progress(done, total) -> None:
+        with _lock:
+            record["render_percent"] = round(100.0 * float(done) / max(1.0, float(total)))
+
+    def worker() -> None:
+        try:
+            outputs = render_suite_job(
+                str(path),
+                log,
+                output_dir=str(output),
+                export_format=export_format,
+                rebuild_background=body.rebuild_background,
+                progress=progress,
+            )
+            saved_project, saved_path = load_project(path)
+            with _lock:
+                record["status"] = "done"
+                record["outputs"] = outputs
+                record["project"] = public_project(saved_project, saved_path)
+                record["render_percent"] = 100
+        except Exception as error:
+            traceback.print_exc()
+            with _lock:
+                record["status"] = "error"
+                record["error"] = str(error)
+
+    threading.Thread(target=worker, daemon=True).start()
+    return {"id": job_id}
 
 
 @app.post("/api/projects/session")
@@ -1514,6 +1705,8 @@ def open_project(body: OpenProjectRequest):
     except JobError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
 
+    if prepared.get("project_path"):
+        _remember_project(Path(prepared["project_path"]))
     project_public = public_project(project, Path(prepared["project_path"]))
     if not lines:
         return {
