@@ -18,9 +18,12 @@ trong §0 và §4 của tài liệu này được ưu tiên.
 | Tham chiếu | Suite **tham chiếu project path**, không lưu inline toàn bộ dữ liệu chương |
 | Cover/title chung | Dùng cover card hiện tại của suite; mỗi chương có ảnh nền riêng |
 | Title chương | Overlay alpha ngắn, **không đẩy lùi audio**; subtitle persistent là layer riêng |
+| Title → subtitle | Title giữ nguyên khi thu gọn; crossfade sang subtitle ~0.15–0.2s cuối |
+| Title xuất hiện | `fade` mặc định; thêm `slide_left`, `slide_right`, `rise`, `zoom` |
 | Vị trí subtitle | Cho chọn cả 2: `bottom_left` (mặc định) và `above_lyrics` |
+| Audio chuyển chương | `acrossfade` cùng thời lượng với hình để giữ sync |
 | Thu gọn title | Khi line đầu tiên bắt đầu **hoặc** sau thời gian thiết kế, tùy chọn |
-| Chuyển chương MVP | **Cắt thẳng**; fade/crossfade để P2 |
+| Chuyển chương | Mặc định `book` (`xfade=horzopen`, 0.7s); thêm `fade`, `slide`, `cut` |
 | Timeline tổng | **Không làm**; sửa từng chương trong editor hiện tại |
 | Nhập chương | MVP dùng project chương đã có; batch import để P2 |
 | Profile | Dùng `RenderProfile` hiện tại; test chính 16:9, các profile khác sau |
@@ -46,6 +49,9 @@ trong §0 và §4 của tài liệu này được ưu tiên.
 - Bỏ field trùng (`preset` lưu, `subtitle`, `source_audio`); thêm auto-fit title.
 - Thêm `schema_version` cho manifest.
 - Bổ sung test cover offset, gap, top band, compositing, access, font size.
+- **Chốt 2026-11-30:** title → subtitle crossfade 0.15–0.20s cuối.
+- **Chốt 2026-11-30:** title entrance `fade` mặc định + `slide_left`, `slide_right`, `rise`, `zoom`.
+- **Chốt 2026-11-30:** chuyển chương `book` mặc định (`horzopen`), thêm `fade`, `slide`, `cut`; audio `acrossfade`; mặc định `0.7s`.
 
 ---
 
@@ -68,7 +74,7 @@ trong §0 và §4 của tài liệu này được ưu tiên.
 
 - Timeline tổng để sửa lời tất cả chương trong một màn hình.
 - Batch import thư mục và tự tách/căn lời hàng loạt.
-- Crossfade audio/video.
+- Page-turn sách thật bằng mask/3D; P1 dùng `horzopen` xấp xỉ.
 - Override typography/presentation riêng cho từng chương.
 - Chuyển cảnh bằng AI/generative video.
 - Đóng gói toàn bộ chapter project vào một file duy nhất.
@@ -156,13 +162,16 @@ và save dùng lại được.
   "output_profile": "landscape_1080p",
   "output_dir": ".../Cổ Nguyệt Đường",
   "chapter_gap": 0.0,
+  "transition_mode": "book",
+  "transition_duration": 0.7,
   "chapter_card": {
     "enter_position": "subtitle",
     "rest_position": "bottom_left",
     "collapse_trigger": "lyrics_or_time",
     "collapse_after": 2.5,
     "collapse_duration": 0.65,
-    "fade_in": 0.35,
+    "fade_in": 0.45,
+    "enter_animation": "fade",
     "title_size": 120,
     "subtitle_size": 34,
     "subtitle_format": "{label} · {title}",
@@ -198,9 +207,13 @@ Quy ước:
 - `presentation.cover` và `presentation.outro` dùng chung cho suite.
 - `typography`, `overlay_effects`, `waveform` dùng chung cho toàn tổ khúc.
 - `background_effects` của suite có thể merge từ chapter project theo `image_path`.
+- `transition_mode`: `book` (mặc định) | `fade` | `slide` | `cut`.
+- `transition_duration`: mặc định `0.7` giây, clamp `0.3–1.5`.
 - `chapter_card` không có `preset` và `hold`.
   - `preset` chỉ là helper UI; khi lưu chỉ ghi các trường canonical.
   - `collapse_after` là **tổng thời gian từ `t0`**, đã bao gồm `fade_in`.
+  - `enter_animation`: `fade` (mặc định) | `slide_left` | `slide_right` | `rise` | `zoom`.
+  - `fade_in` là thời gian xuất hiện title, mặc định `0.45` giây.
 - Chapter chỉ có `label`, `title`, `image`, `project`.
   - Không có `subtitle` riêng; subtitle hiển thị suy ra từ `subtitle_format`.
   - Không có `source_audio`; audio lấy từ chapter project.
@@ -330,7 +343,13 @@ Advanced:
   - `time`: chỉ thu gọn sau `collapse_after` giây.
 - `collapse_after`: mặc định `2.5` giây, tính **từ `t0`**, đã bao gồm `fade_in`.
 - `collapse_duration`: mặc định `0.65` giây.
-- `fade_in`: mặc định `0.35` giây.
+- `fade_in`: thời gian title xuất hiện, mặc định `0.45` giây.
+- `enter_animation`:
+  - `fade` (mặc định): mờ dần tại chỗ.
+  - `slide_left`: chạy vào từ trái sang phải.
+  - `slide_right`: chạy vào từ phải sang trái.
+  - `rise`: trồi lên từ dưới.
+  - `zoom`: phóng nhẹ từ `0.75×` lên `1×`.
 - `title_size`, `subtitle_size`: px ở profile 1080p; profile khác scale theo.
 - `subtitle_format`: `"{label} · {title}"`, `"{label}"`, `"{title}"`.
 
@@ -380,14 +399,24 @@ t_collapse = min(t_collapse, chapter_visual_end)
 
 Các pha:
 
-1. **Fade in** `[t0, t0 + fade_in]`
-   - title lớn, alpha 0 → 1.
+1. **Entrance** `[t0, t0 + fade_in]`
+   - title lớn xuất hiện theo `enter_animation`:
+     - `fade`: alpha 0 → 1 tại `enter_position`;
+     - `slide_left`: `x` từ ngoài trái → `enter_position`;
+     - `slide_right`: `x` từ ngoài phải → `enter_position`;
+     - `rise`: `y` từ dưới lên `enter_position`;
+     - `zoom`: size từ `0.75×` → `1×`, alpha 0 → 1.
+   - easing `easeOutCubic`; `fade_in` là thời lượng entrance.
 2. **Hold** `[t0 + fade_in, t_collapse - collapse_duration]`
    - giữ title lớn.
    - nếu khoảng này âm, bỏ qua và rút ngắn collapse.
 3. **Collapse** `[t_collapse - collapse_duration, t_collapse]`
-   - nội suy `size`, `x`, `y`, `alpha` từ vị trí lớn sang vị trí subtitle.
+   - title giữ nguyên nội dung, nội suy `size`, `x`, `y` từ vị trí lớn sang
+     vị trí subtitle.
    - dùng easing `easeInOutCubic`.
+   - **không đổi text ngay khi bắt đầu collapse**.
+   - 0.15–0.20s cuối: crossfade title → subtitle tại đúng vị trí subtitle.
+   - frame cuối của card phải khớp pixel với subtitle persistent.
 4. **Persistent subtitle** `[t_collapse, chapter_visual_end]`
    - layer subtitle riêng (text strip hoặc overlay), không nằm trong card.
    - fade out 0.25s cuối chương (P2; MVP cắt thẳng).
@@ -470,14 +499,15 @@ Ghi chú:
 
 Title card:
 
-- Là clip alpha ngắn, **chỉ chứa title lớn / đang thu gọn**, không chứa ảnh nền
-  và không chứa subtitle persistent.
+- Là clip alpha ngắn, chứa title lớn / đang thu gọn; ở 0.15–0.20s cuối có
+  crossfade sang subtitle để frame cuối khớp subtitle persistent.
+- Không chứa ảnh nền; subtitle persistent vẫn do text layer vẽ.
 - Kích thước full frame, fps = `profile.fps`.
 - Codec: PNG trong `.mov` (`-c:v png -pix_fmt rgba`) để giữ alpha và nén tốt
   vì phần lớn frame là trong suốt.
 - Cache theo **content hash**, không theo path:
   - `CHAPTER_CARD_VERSION`;
-  - title, label, format, style, trigger, sizes, colors, font settings;
+  - title, label, format, style, trigger, `enter_animation`, sizes, colors, font settings;
   - profile;
   - duration/fps.
 - `card_hash` này phải được đưa vào `_picture_identity`. Nếu chỉ đưa path
@@ -829,86 +859,92 @@ Nếu không, sửa title/subtitle/style mà picture cache vẫn dùng bản cũ
 
 ## 6. Chuyển cảnh
 
-### 6.1. MVP: cắt thẳng
+### 6.1. Hiện trạng
 
-- Không overlap audio.
-- Không fade video.
-- Background slot kết thúc đúng frame cuối chương; slot kế tiếp bắt đầu frame
-  tiếp theo.
-- Title card chương mới bắt đầu ngay tại `visual_start` (overlay dùng
-  `picture_start = cover_duration + visual_start`).
-- Để tránh click audio ở điểm cắt, thêm fade rất ngắn **trong từng chapter**
-  (10–30ms) khi ghép:
-  - `afade=t=out:st=length-0.03:d=0.03`
-  - `afade=t=in:st=0:d=0.03`
-- Đây không phải crossfade; không làm thay đổi timeline.
+- Bản MVP đang cắt thẳng giữa chương.
+- Chưa có overlap audio; chỉ có fade 10–30ms trong từng chapter để tránh click.
+- Title card chương mới bắt đầu tại `visual_start` (`picture_start = cover_duration + visual_start`).
 
-### 6.2. Nghiên cứu fade/crossfade cho P2
+### 6.2. Thiết kế đã chốt cho P1
 
-Ba mức:
-
-**A. Dip-to-black / dip-to-color (dễ nhất)**
-
-- 0.3–0.5s fade out ảnh chương cũ → đen.
-- Title card chương mới xuất hiện trên nền đen.
-- Fade in ảnh chương mới.
-- Audio có thể giữ hard cut hoặc fade 0.2s.
-- Không thay đổi tổng thời lượng.
-- Phù hợp với title card và không cần overlap.
-- Có thể làm bằng filter `fade` trên segment hoặc overlay black clip.
-
-**B. Crossfade video + audio (mượt nhất, phức tạp hơn)**
-
-- Video: `xfade=transition=fade:duration=D:offset=...` giữa hai segment.
-- Audio: `acrossfade=d=D:c1=tri:c2=tri`.
-- Tổng thời lượng giảm `D` mỗi ranh giới.
-- Phải cập nhật:
-  - `audio_start`/`audio_end`;
-  - `visual_start`/`visual_end`;
-  - line offsets;
-  - background frame counts;
-  - title card timing.
-- Background assembly hiện dùng concat copy; crossfade buộc encode lại, nên
-  tăng thời gian render.
-- Chỉ nên bật khi hai chương cùng sample rate, channel layout và nội dung hài hoà.
-- Nếu crossfade audio mà chapter sau có intro riêng, có thể mất tiếng mở đầu;
-  cần thử nghiệm.
-- Crossfade làm tổng thời lượng giảm `D` mỗi ranh giới; **không** cộng `gap` và
-  crossfade cùng lúc. Phải tính lại `audio_start/end`, `visual_start/end`, line
-  offset, background frames và `collapse_at`.
-
-**C. Fade audio, cắt hình**
-
-- Video hard cut.
-- Audio fade out/in 0.2–0.4s, không overlap.
-- Rất dễ, giảm click, nhưng không làm hình mượt hơn.
-- Có thể là mặc định an toàn nếu người dùng không chọn crossfade.
-
-Đề xuất P2:
-
-1. Làm A trước (dip-to-black) vì hợp với chapter card và ít rủi ro.
-2. Thêm option B (`crossfade`) cho người dùng muốn medley liền mạch.
-3. Luôn giữ C làm fallback khi crossfade lỗi.
-
-Cấu hình dự kiến:
+Cấu hình suite:
 
 ```json
 {
-  "transition": {
-    "mode": "cut",
-    "duration": 0.0,
-    "audio": "cut"
-  }
+  "transition_mode": "book",
+  "transition_duration": 0.7
 }
 ```
 
-Giá trị:
+| Mode | Cách làm | Cảm giác |
+|---|---|---|
+| `book` (mặc định) | `xfade=transition=horzopen` | Mở từ giữa sang hai bên, gần kiểu mở sách |
+| `fade` | `xfade=transition=fade` | Mờ dần / tan dần |
+| `slide` | `xfade=transition=slideleft` | Trang mới trượt vào |
+| `cut` | Không xử lý | Giữ cắt thẳng cũ |
 
-- `mode`: `cut` | `dip` | `crossfade`
-- `duration`: 0.3–1.0s
-- `audio`: `cut` | `fade` | `crossfade`
+- `transition_duration` mặc định `0.7s`, clamp `0.3–1.5s`.
+- Audio dùng `acrossfade=d=D:c1=tri:c2=tri` cùng thời lượng để giữ sync.
+- Có thể thêm option audio `cut` nếu về sau thấy crossfade làm mất tiếng đầu chương.
 
-MVP chỉ dùng `mode=cut`, `audio=cut`.
+### 6.3. Cách triển khai
+
+Không đổi renderer lời/card. Transition áp lên **picture và audio đã render xong**:
+
+1. Render picture + audio như hiện tại (hard cut).
+2. Cắt picture tại `cover_duration + chapter.start` cho từng chương.
+3. Nối các đoạn picture bằng `xfade` theo `transition_mode`.
+4. Cắt audio tại `chapter.audio_start`, nối bằng `acrossfade` cùng `D`.
+5. Picture và audio cùng ngắn đi `(N-1) * D`, nên vẫn sync.
+6. Mux hai audio đã transition với picture đã transition như cũ.
+
+Lý do chọn cách này:
+
+- Tái dùng toàn bộ background/picture cache hiện có.
+- Không phải sửa timing/card/lyric trong lúc render.
+- Title card, subtitle, lyric cũng được transition theo picture; cảm giác liền mạch.
+- Nếu `xfade` lỗi, fallback cắt thẳng và log rõ.
+
+Module dự kiến: `karaoke/transitions.py`
+
+```text
+normalize_transition_mode()
+normalize_transition_duration()
+apply_chapter_transitions(picture, original, instrumental, chapters,
+                          cover_duration, mode, duration, work, log)
+```
+
+`render_videos` nhận thêm:
+
+```python
+transition_mode="book"
+transition_duration=0.7
+```
+
+Sau bước render picture, gọi `apply_chapter_transitions`; thay `picture`,
+`original_audio`, `instrumental_audio` bằng bản đã transition trước khi mux.
+
+### 6.4. Lưu ý về gap và timing
+
+- MVP transition giả định `chapter_gap = 0` là chính.
+- Nếu `chapter_gap > 0`:
+  - picture dùng `visual_start` (bắt đầu trong gap);
+  - audio dùng `audio_start` (sau gap);
+  - cả hai cùng ngắn `D` nhưng transition bắt đầu lệch nhau. Cần test riêng.
+- Có thể tạm quy ước: nếu `chapter_gap > 0` và mode khác `cut`, hoặc:
+  - fallback cắt thẳng, hoặc
+  - chỉ cho phép `fade`/`cut`.
+- Tổng video ngắn hơn bản gốc `(N-1) * D`. Ghi rõ trong UI/log.
+
+### 6.5. P2 — page-turn thật
+
+`horzopen` chỉ là xấp xỉ “mở sách”. Nếu cần hiệu ứng lật trang thật:
+
+- Tạo mask/page shape bằng Pillow hoặc `xfade=expr`;
+- hoặc dựng transition clip riêng với gradient bóng trang;
+- có thể thêm mode `page_turn` sau khi P1 ổn định.
+
+Không làm trong P1 để tránh tăng độ phức tạp và thời gian render.
 
 ---
 
@@ -944,11 +980,14 @@ MVP chỉ dùng `mode=cut`, `audio=cut`.
   - `"chapters": []`
   - `"chapter_gap": 0.0`
   - `"chapter_card": {...}`
+  - `"transition_mode": "book"`
+  - `"transition_duration": 0.7`
 - `project_from_fields()`:
   - normalize `kind` (`song` | `suite` | `chapter`);
   - normalize `parent_suite`;
   - normalize `chapters`;
   - normalize `chapter_card`;
+  - normalize `transition_mode`/`transition_duration`;
   - suite không cần `lines`.
 - `public_project()` trả thêm các trường trên.
 - `recent_projects()` trả `kind`, `chapter_count`; **ẩn project được suite tham chiếu**
@@ -974,7 +1013,8 @@ MVP chỉ dùng `mode=cut`, `audio=cut`.
   - dùng `gap_after[i]`, chương cuối không pad gap.
 - `build_timeline(chapters, gap, fps) -> (timeline, chapter_ranges)`.
   - tách `audio_start/end` và `visual_start/end`;
-  - trả `chapter_cards` với `song_start` và `picture_start`.
+  - trả `chapter_cards` với `song_start` và `picture_start`;
+  - chapter ranges phải có `audio_start`/`audio_end` cho transition.
 - `shift_lines(chapter, offset)`.
 - `merge_background_effects(chapters, suite)`.
 - `font_size_by_chapter(lines, profile, typography)`.
@@ -991,14 +1031,28 @@ MVP chỉ dùng `mode=cut`, `audio=cut`.
 
 **`karaoke/chapter_cards.py` (mới)**
 
-- `CHAPTER_CARD_VERSION = 1`.
-- `normalize_card_style(payload)`.
+- `CHAPTER_CARD_VERSION` bump khi đổi animation.
+- `normalize_card_style(payload)`:
+  - thêm `enter_animation` (`fade` | `slide_left` | `slide_right` | `rise` | `zoom`);
+  - `fade_in` là thời lượng entrance.
 - `card_identity(chapter, style, profile)` — content hash.
-- `render_chapter_card(chapter, style, profile, destination, log)`.
+- `render_chapter_card(chapter, style, profile, destination, log)`:
+  - entrance theo `enter_animation`;
+  - title giữ nguyên khi collapse;
+  - crossfade sang subtitle 0.15–0.20s cuối.
 - `draw_persistent_subtitle(...)` — helper cho `render.py`.
 - `title_layout(...)`, `subtitle_layout(...)`.
 - `top_band_height(style, profile)` — 0 hoặc `max(subtitle_size + 36, 64)`.
 - Auto-fit/wrap title/subtitle.
+
+**`karaoke/transitions.py` (mới)**
+
+- `TRANSITION_MODES = ("book", "fade", "slide", "cut")`.
+- `normalize_transition_mode()`, `normalize_transition_duration()`.
+- `apply_chapter_transitions(picture, original_audio, instrumental_audio,
+  chapters, cover_duration, mode, duration, work, log)`.
+- Cắt picture/audio tại chapter boundaries; nối bằng `xfade`/`acrossfade`.
+- Trả picture/audio đã transition; fallback hard cut nếu lỗi.
 
 **`karaoke/background.py`**
 
@@ -1030,8 +1084,10 @@ MVP chỉ dùng `mode=cut`, `audio=cut`.
   (MVP) hoặc dời waveform.
 - `cue_at` / `interlude_ranges` nhận chapter boundaries.
 - `render_picture` truyền tham số mới.
-- `render_videos` truyền tham số mới.
+- `render_videos` nhận `transition_mode`/`transition_duration`; sau khi render
+  picture gọi `apply_chapter_transitions`, rồi mux với audio đã transition.
 - `_picture_identity` include card hash, style, chapter ranges, font sizes.
+  Base picture/audio cache không phụ thuộc transition mode.
 
 **`karaoke/pipeline.py`**
 
@@ -1102,6 +1158,17 @@ MVP chỉ dùng `mode=cut`, `audio=cut`.
 - `web/src/components/suite/chapter-card-settings.tsx`
 - `web/src/components/suite/suite-export.tsx`
 
+UI bổ sung:
+
+- Panel **Chuyển chương**:
+  - `Mở sách` (`book`, mặc định), `Mờ dần` (`fade`), `Trượt ngang` (`slide`),
+    `Cắt thẳng` (`cut`);
+  - thời lượng `0.3–1.5s`, mặc định `0.7`.
+- Trong **Tiêu đề chương**:
+  - `Kiểu xuất hiện`: `Mờ dần`, `Chạy vào từ trái`, `Chạy vào từ phải`,
+    `Trồi lên`, `Zoom`;
+  - `Thời gian xuất hiện` (`fade_in`, mặc định `0.45s`).
+
 Thành phần dùng lại:
 
 - `image-tray` cho cover/chapter image.
@@ -1159,7 +1226,11 @@ Thành phần dùng lại:
   - render không lỗi;
   - `ffprobe` đúng duration;
   - frame tại `t_collapse - 1/30`, `t_collapse`, `t_collapse + 1/30`
-    khớp subtitle.
+    khớp subtitle;
+  - title entrance: frame đầu, giữa và cuối `fade_in` cho từng `enter_animation`;
+  - transition synthetic 3 chương: default `book`, `fade`, `slide`, `cut`;
+  - audio/video cùng ngắn `(N-1)*D` và không lệch sync;
+  - fallback `cut` khi `xfade` lỗi.
 
 ---
 
@@ -1404,13 +1475,33 @@ Mục tiêu: chứng minh timeline + title card + ghép audio chạy được, c
 - Legacy project vẫn mở được.
 - Test suite pass, gồm cover offset, gap, top band, compositing, access.
 
+### P1b — Smooth title + transition (2–3 ngày)
+
+**Card mượt (0,5 ngày)**
+- Title giữ nguyên khi collapse.
+- Crossfade title → subtitle 0.15–0.20s cuối.
+- Bump `CHAPTER_CARD_VERSION`.
+- Test frame cuối khớp subtitle persistent.
+
+**Title entrance (0,5 ngày)**
+- `enter_animation`: `fade`, `slide_left`, `slide_right`, `rise`, `zoom`.
+- Dùng `fade_in` làm thời lượng entrance, mặc định `0.45s`.
+- UI chọn kiểu + thời gian xuất hiện.
+
+**Chapter transition (1–2 ngày)**
+- `karaoke/transitions.py`.
+- `transition_mode`: `book` (mặc định), `fade`, `slide`, `cut`.
+- `transition_duration`: mặc định `0.7s`.
+- Cắt/nối picture bằng `xfade`, audio bằng `acrossfade`.
+- Fallback `cut` khi lỗi.
+- UI panel **Chuyển chương**.
+
 ### P2 — Hoàn thiện (2–4 ngày)
 
-- Dip-to-black transition.
-- Nghiên cứu crossfade audio/video.
-- `chapter_gap` có UI.
+- `page_turn` thật thay cho xấp xỉ `horzopen`.
+- `chapter_gap` + transition: test kỹ hoặc fallback.
 - Cảnh báo va chạm subtitle/waveform.
-- Preview title trong màn tạo suite.
+- Preview title/transition trong màn tạo suite.
 - Batch import thư mục.
 - Portable suite: relative path hoặc bundle media.
 - Dọn cache merged audio/card.
@@ -1425,6 +1516,7 @@ Mục tiêu: chứng minh timeline + title card + ghép audio chạy được, c
 |---|---|
 | Card hiện trong cover | Card dùng `picture_start = cover_duration + song_start`; test cover 5s |
 | `above_lyrics` bị cắt | Mở top band cho text layer; overlay tại `strip_top - band_height` |
+| Title đổi text bị giật | Giữ title khi collapse; crossfade cuối 0.15–0.20s |
 | Card bị bar che / subtitle pop | Card overlay sau text; persistent subtitle vẽ sau bar; test 3 frame quanh `t_collapse` |
 | Title/subtitle che lời | Vị trí `bottom_left` nằm dưới bar; nếu bar cao, giảm size hoặc đẩy xuống |
 | Subtitle/title chạm waveform | Kiểm tra `_waveform_rect`; đẩy lên 8px hoặc ẩn waveform trong lúc card |
@@ -1439,7 +1531,7 @@ Mục tiêu: chứng minh timeline + title card + ghép audio chạy được, c
 | Cache card theo path | Dùng content hash `card_hash`, không dùng path |
 | Font lời nhỏ toàn tổ khúc | `font_size_by_chapter`; test câu dài ở một chương |
 | Ảnh motion/asset dài hơn chương | Chia chunk theo `image_frames`, tái dùng segment cache |
-| Crossfade làm lệch timing | Chỉ P2; tính lại toàn bộ start/end và test kỹ |
+| Transition làm lệch timing | P1b: picture/audio cùng ngắn `(N-1)*D`, test sync; fallback `cut` |
 | File merged audio lớn | Cache có kiểm soát; có thể dùng FLAC; dọn theo tuổi |
 | Chapter không có lời | Chặn xuất, báo rõ chương nào |
 | Chapter không có instrumental | Chặn xuất, báo rõ chương nào |
@@ -1454,7 +1546,7 @@ Mục tiêu: chứng minh timeline + title card + ghép audio chạy được, c
 2. Nhập lời cho từng chương.
 3. Chạy tách stem + căn lời.
 4. Làm P0 với 2 chương trước (`Mov 2` + một chương khác) để chốt giao diện title.
-5. Chốt cảm giác chuyển chương MVP (cắt thẳng) trước khi làm P2 fade.
+5. Làm P1b: smooth title → subtitle, title entrance, chuyển chương mặc định `book`.
 
 ---
 
@@ -1473,6 +1565,10 @@ Mục tiêu: chứng minh timeline + title card + ghép audio chạy được, c
 - [ ] Ảnh đổi đúng mốc chương.
 - [ ] Không có lời/countdown/interlude bleed ở ranh giới.
 - [ ] Card nằm trên text; subtitle không bị bar che.
+- [ ] Title → subtitle crossfade mượt, frame cuối khớp persistent subtitle.
+- [ ] Title entrance: `fade` / `slide_left` / `slide_right` / `rise` / `zoom`.
+- [ ] Chuyển chương: `book` mặc định, `fade`, `slide`, `cut`.
+- [ ] Audio/video transition cùng thời lượng, không lệch sync.
 - [ ] Title/subtitle không chạm waveform.
 - [ ] Font size theo từng chương.
 - [ ] Chapter project không hiện trên dashboard.
@@ -1511,5 +1607,10 @@ Mục tiêu: chứng minh timeline + title card + ghép audio chạy được, c
   title card, chuyển chương, hai output.
 - UI build/typecheck và mở `/suite` trong browser.
 
-Chưa làm (P2): crossfade/dip-to-black, batch import thư mục, portable path,
-preview title trong màn tạo suite.
+Kế hoạch bổ sung đã chốt (2026-11-30, **chưa code**):
+
+- Smooth title → subtitle bằng crossfade 0.15–0.20s cuối.
+- Title entrance: `fade` mặc định, thêm `slide_left`, `slide_right`, `rise`, `zoom`.
+- Chuyển chương: `book` mặc định (`horzopen`), thêm `fade`, `slide`, `cut`;
+  duration mặc định `0.7s`; audio `acrossfade` cùng thời lượng.
+- P2: `page_turn` thật, batch import, portable path, preview transition.
