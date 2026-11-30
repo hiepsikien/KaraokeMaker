@@ -431,8 +431,36 @@ export function overlayEffect(kind: OverlayKind, existing?: OverlayEffect): Over
   };
 }
 
+export type ProjectKind = "song" | "suite" | "chapter";
+
+export type SuiteChapter = {
+  id: string;
+  label: string;
+  title: string;
+  image: string;
+  project: string;
+};
+
+export type ChapterCardSettings = {
+  enter_position: "subtitle" | "center";
+  rest_position: "bottom_left" | "above_lyrics";
+  collapse_trigger: "lyrics_or_time" | "lyrics" | "time";
+  collapse_after: number;
+  collapse_duration: number;
+  fade_in: number;
+  title_size: number;
+  subtitle_size: number;
+  subtitle_format: string;
+  title_color: string;
+  subtitle_color: string;
+  shadow: boolean;
+  stroke: number;
+};
+
 export type Project = {
   version: number;
+  kind?: ProjectKind;
+  parent_suite?: string;
   status: "draft" | "aligned" | "exported";
   title: string;
   artist: string;
@@ -453,6 +481,9 @@ export type Project = {
   output_dir: string;
   cover_duration: number;
   image_duration: number;
+  chapter_gap?: number;
+  chapter_card?: ChapterCardSettings;
+  chapters?: SuiteChapter[];
   language: string;
   model_name: string;
   device: string;

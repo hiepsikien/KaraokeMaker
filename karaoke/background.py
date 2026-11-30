@@ -72,13 +72,13 @@ from karaoke.segment import (
 )
 
 BACKGROUND_SCHEMA_VERSION = 1
-BACKGROUND_BUILDER_VERSION = 3
+BACKGROUND_BUILDER_VERSION = 4
 BACKGROUND_CRF = 18
 OVERLAY_RENDER_VERSION = 1
 BACKGROUND_PRESET = "veryfast"
 BACKGROUND_DIR = Path(".karaoke-media") / "backgrounds"
 PICTURE_DIR = Path(".karaoke-media") / "pictures"
-PICTURE_BUILDER_VERSION = 2
+PICTURE_BUILDER_VERSION = 4
 SEGMENT_CACHE_ROOT = cache_root("segments")
 SEGMENT_CACHE_LIMIT_FILES = 200
 SEGMENT_CACHE_LIMIT_BYTES = 4_000_000_000
@@ -414,6 +414,8 @@ class BackgroundPlan:
     overlay_effects: list[dict]
     identity_hash: str
     target: Path
+    timeline: list[dict] = field(default_factory=list)
+    slots: list[tuple[str, int]] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -968,6 +970,33 @@ def _plan_background(
             raise MediaError("Chưa có ảnh nền để dựng background.")
         background_images = [cover_photo]
 
+    raw_timeline = prepared.get("background_timeline")
+    timeline: list[dict] = []
+    if isinstance(raw_timeline, list) and raw_timeline:
+        for entry in raw_timeline:
+            if not isinstance(entry, dict):
+                continue
+            image_text = str(entry.get("image") or "").strip()
+            image_path = Path(image_text).expanduser() if image_text else None
+            if image_path is None or not image_path.is_file():
+                raise MediaError(f"Không thấy ảnh nền của chương: {image_text}")
+            timeline.append(
+                {
+                    "chapter_id": str(entry.get("chapter_id") or ""),
+                    "image": str(image_path),
+                    "start": float(entry.get("start") or 0),
+                    "end": float(entry.get("end") or 0),
+                    "frames": max(1, int(entry.get("frames") or 0)),
+                }
+            )
+        known = {_image_key(path) for path in background_images}
+        for entry in timeline:
+            path = Path(entry["image"])
+            key = _image_key(path)
+            if key not in known:
+                background_images.append(path)
+                known.add(key)
+
     effects = _effect_map(prepared.get("background_effects") or [])
     from karaoke.presentation import normalize_overlay_effects, normalize_presentation
 
@@ -1070,6 +1099,15 @@ def _plan_background(
         "preset": BACKGROUND_PRESET,
         "segment_encoder_version": SEGMENT_ENCODER_VERSION,
         "order": [unique[key]["clip_identity"] for key in order],
+        "timeline": [
+            {
+                "image": _image_key(Path(entry["image"])),
+                "frames": int(entry["frames"]),
+                "start": round(float(entry["start"]), 3),
+                "end": round(float(entry["end"]), 3),
+            }
+            for entry in timeline
+        ],
         "cover": cover_id,
         "outro": (outro if outro_frames > 0 else {}),
         "outro_image": outro_digest,
@@ -1096,6 +1134,15 @@ def _plan_background(
     }
     overlay_hex = _sha256_text(_canonical(overlay_payload))
     identity_hex = _sha256_text(_canonical({"base": base_hex, "overlay": overlay_hex}))
+    slots: list[tuple[str, int]] = []
+    if timeline:
+        for entry in timeline:
+            key = _image_key(Path(entry["image"]))
+            remaining = int(entry["frames"])
+            while remaining > 0:
+                chunk = min(image_frames, remaining)
+                slots.append((key, chunk))
+                remaining -= chunk
     return BackgroundPlan(
         profile=profile,
         cover_photo=cover_photo,
@@ -1116,6 +1163,8 @@ def _plan_background(
         overlay_effects=overlay_effects,
         identity_hash=_hash_with_prefix(identity_hex),
         target=_background_path(output_dir, identity_hex),
+        timeline=timeline,
+        slots=slots,
     )
 
 
@@ -1311,12 +1360,37 @@ def _build_background_impl(
                         break
                 except MediaError:
                     continue
-            remaining = song_frames
-            index = 0
-            while remaining > 0:
-                key = order[index % len(order)]
+            if plan.slots:
+                planned_slots = list(plan.slots)
+                # Guard against a one-frame rounding mismatch: extend/trim the
+                # final slot so the assembled background ends exactly where the
+                # merged audio ends.
+                planned_frames = sum(frames for _key, frames in planned_slots)
+                if planned_frames < song_frames:
+                    key = planned_slots[-1][0]
+                    planned_slots[-1] = (key, planned_slots[-1][1] + song_frames - planned_frames)
+                elif planned_frames > song_frames:
+                    extra = planned_frames - song_frames
+                    while planned_slots and extra > 0:
+                        key, frames = planned_slots[-1]
+                        if frames <= extra:
+                            planned_slots.pop()
+                            extra -= frames
+                        else:
+                            planned_slots[-1] = (key, frames - extra)
+                            extra = 0
+            else:
+                planned_slots = []
+                remaining = song_frames
+                index = 0
+                while remaining > 0:
+                    key = order[index % len(order)]
+                    frames = min(image_frames, remaining)
+                    planned_slots.append((key, frames))
+                    remaining -= frames
+                    index += 1
+            for index, (key, frames) in enumerate(planned_slots):
                 media, segment_frames = rendered[key]
-                frames = min(image_frames, remaining)
                 if not _segment_compatible(
                     media,
                     frames=segment_frames,
@@ -1350,8 +1424,6 @@ def _build_background_impl(
                     media = tail
                     segment_frames = frames
                 slots.append((media, segment_frames))
-                remaining -= frames
-                index += 1
 
             if outro_frames > 0:
                 outro = presentation.get("outro") or {}
@@ -1633,6 +1705,9 @@ def _picture_identity(
     typography: dict | None = None,
     waveform: dict | None = None,
     waveform_hash: str = "",
+    chapters: list[dict] | None = None,
+    chapter_cards: list[dict] | None = None,
+    chapter_card_style: dict | None = None,
 ) -> str:
     from karaoke.presentation import presentation_hash
 
@@ -1641,6 +1716,8 @@ def _picture_identity(
             "text": line.get("text") or "",
             "start": float(line.get("start") or 0),
             "end": float(line.get("end") or 0),
+            "chapter_id": line.get("chapter_id") or "",
+            "chapter_start": bool(line.get("chapter_start")),
             "words": [
                 {
                     "text": word.get("text") or "",
@@ -1663,6 +1740,27 @@ def _picture_identity(
         "lines": simplified,
         "presentation": presentation_hash(presentation or {}, typography or {}),
         "waveform": waveform_hash or _sha256_text(_canonical(waveform or {})),
+        "chapters": [
+            {
+                "id": chapter.get("id") or "",
+                "start": float(chapter.get("start") or 0),
+                "end": float(chapter.get("end") or 0),
+                "subtitle_start": float(chapter.get("subtitle_start") or 0),
+                "subtitle": chapter.get("subtitle") or "",
+                "rest_position": chapter.get("rest_position") or "",
+            }
+            for chapter in (chapters or [])
+        ],
+        "chapter_cards": [
+            {
+                "chapter_id": card.get("chapter_id") or "",
+                "card_hash": card.get("card_hash") or "",
+                "picture_start": float(card.get("picture_start") or 0),
+                "picture_end": float(card.get("picture_end") or 0),
+            }
+            for card in (chapter_cards or [])
+        ],
+        "chapter_card_style": chapter_card_style or {},
     }
     return _hash_with_prefix(_sha256_text(_canonical(payload)))
 
@@ -1717,6 +1815,9 @@ def render_picture(
     typography: dict | None = None,
     waveform: dict | None = None,
     waveform_path: Path | None = None,
+    chapters: list[dict] | None = None,
+    chapter_cards: list[dict] | None = None,
+    chapter_card_style: dict | None = None,
     progress=None,
     log,
 ) -> Path:
@@ -1735,6 +1836,9 @@ def render_picture(
         waveform_path=waveform_path,
         total_frames=background.total_frames,
         song_duration=background.song_frames / background.fps,
+        chapters=chapters,
+        chapter_cards=chapter_cards,
+        chapter_card_style=chapter_card_style,
         progress=progress,
     )
     if not destination.is_file() or destination.stat().st_size <= 0:
@@ -1803,6 +1907,10 @@ def render_videos(
     output_profile: str = "landscape_1080p",
     background: BackgroundRef | None = None,
     rebuild_background: bool = False,
+    background_timeline: list[dict] | None = None,
+    chapters: list[dict] | None = None,
+    chapter_cards: list[dict] | None = None,
+    chapter_card_style: dict | None = None,
     progress=None,
     log,
 ) -> RenderResult:
@@ -1828,6 +1936,8 @@ def render_videos(
         "image_duration": image_duration,
         "output_profile": profile.id,
     }
+    if background_timeline:
+        prepared["background_timeline"] = background_timeline
     log("1/2 Đang dựng nền có hiệu ứng.")
 
     def build_progress(done, total) -> None:
@@ -1884,6 +1994,9 @@ def render_videos(
             typography=typography or {},
             waveform=waveform_plan,
             waveform_hash=waveform_hash,
+            chapters=chapters,
+            chapter_cards=chapter_cards,
+            chapter_card_style=chapter_card_style,
         )
         picture_path = _picture_path(output_dir, picture_identity)
         picture_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1932,6 +2045,9 @@ def render_videos(
                         typography=typography or {},
                         waveform=waveform_plan,
                         waveform_hash="",
+                        chapters=chapters,
+                        chapter_cards=chapter_cards,
+                        chapter_card_style=chapter_card_style,
                     )
                     picture_path = _picture_path(output_dir, picture_identity)
                     picture_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1948,6 +2064,9 @@ def render_videos(
                     typography=typography or {},
                     waveform=waveform_plan,
                     waveform_path=waveform_path,
+                    chapters=chapters,
+                    chapter_cards=chapter_cards,
+                    chapter_card_style=chapter_card_style,
                     progress=picture_progress,
                     log=log,
                 )

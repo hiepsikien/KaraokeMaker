@@ -8,6 +8,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw
 
 from karaoke.media import MediaError, load_font, probe_channels
+from karaoke.chapter_cards import band_height as chapter_band_height, draw_subtitle
 from karaoke.presentation import interlude_ranges, normalize_presentation, normalize_typography
 from karaoke.profiles import RenderProfile, get_profile
 
@@ -233,38 +234,63 @@ def _render_text_pair(
     }
 
 
-def _display_start(layouts: list[dict], index: int) -> float:
+def _display_start(
+    layouts: list[dict],
+    index: int,
+    chapter_starts: set[int] | None = None,
+) -> float:
     """Show the next line the moment the previous note finishes. Long gaps stay blank."""
     layout = layouts[index]
+    if chapter_starts and index in chapter_starts:
+        return layout["start"]
     previous_end = layouts[index - 1]["end"] if index else 0.0
     if index == 0 or layout["start"] - previous_end >= LONG_GAP:
         return layout["start"]
     return previous_end
 
 
-def _display_end(layouts: list[dict], index: int) -> float:
+def _display_end(
+    layouts: list[dict],
+    index: int,
+    chapter_starts: set[int] | None = None,
+) -> float:
     layout = layouts[index]
     if index + 1 >= len(layouts):
         return layout["end"] + 0.7
+    if chapter_starts and index + 1 in chapter_starts:
+        return min(layout["end"] + 0.2, layouts[index + 1]["start"])
     if layouts[index + 1]["start"] - layout["end"] >= LONG_GAP:
         return layout["end"] + 0.2
-    return min(layout["end"], _display_start(layouts, index + 1))
+    return min(layout["end"], _display_start(layouts, index + 1, chapter_starts))
 
 
-def cue_at(layouts: list[dict], song_time: float) -> tuple[str, dict | None, int]:
+def cue_at(
+    layouts: list[dict],
+    song_time: float,
+    chapter_starts: set[int] | None = None,
+) -> tuple[str, dict | None, int]:
     """Return sing, countdown, or blank for one moment in the song."""
     for index, layout in enumerate(layouts):
         previous_end = layouts[index - 1]["end"] if index else 0.0
         if layout["start"] - previous_end < LONG_GAP:
+            continue
+        if chapter_starts and index in chapter_starts:
             continue
         if layout["start"] - COUNTDOWN <= song_time < layout["start"]:
             remaining = layout["start"] - song_time
             number = max(1, min(int(COUNTDOWN), math.ceil(remaining - 1e-9)))
             return "countdown", layout, number
     for index, layout in enumerate(layouts):
-        if _display_start(layouts, index) <= song_time < _display_end(layouts, index):
+        if _display_start(layouts, index, chapter_starts) <= song_time < _display_end(layouts, index, chapter_starts):
             return "sing", layout, 0
     return "blank", None, 0
+
+
+def _chapter_at(chapters: list[dict] | None, song_time: float) -> dict | None:
+    for chapter in chapters or []:
+        if float(chapter.get("start") or 0) <= song_time < float(chapter.get("end") or 0):
+            return chapter
+    return None
 
 
 def _word_fill(word: dict, song_time: float) -> float:
@@ -283,23 +309,25 @@ def _draw_strip(
     profile: RenderProfile | None = None,
     *,
     bar_color: tuple[int, int, int, int] = (8, 6, 4, 196),
+    y_offset: int = 0,
 ) -> Image.Image:
     profile = profile or get_profile(None)
     width = profile.width
     strip_height = profile.strip_rect[3]
+    canvas_height = strip_height + max(0, int(y_offset))
     safe_left = max(0, profile.safe_left)
     safe_right = max(0, profile.safe_right)
     usable = max(1, width - safe_left - safe_right)
-    strip = Image.new("RGBA", (width, strip_height), (0, 0, 0, 0))
+    strip = Image.new("RGBA", (width, canvas_height), (0, 0, 0, 0))
     text = layout["white"]
     bar_width = min(usable, text.width + 56)
     bar_height = text.height + BAR_PADDING_Y
     bar = Image.new("RGBA", (bar_width, bar_height), bar_color)
     bar_x = safe_left + max(0, (usable - bar_width) // 2)
-    bar_y = (strip_height - bar_height) // 2
+    bar_y = max(0, int(y_offset)) + (strip_height - bar_height) // 2
     strip.alpha_composite(bar, (bar_x, bar_y))
     text_x = safe_left + max(0, (usable - text.width) // 2)
-    text_y = (strip_height - text.height) // 2
+    text_y = max(0, int(y_offset)) + (strip_height - text.height) // 2
     strip.alpha_composite(layout["white"], (text_x, text_y))
     boxes = layout.get("boxes") or []
     for index, word in enumerate(layout["words"]):
@@ -327,15 +355,16 @@ def _draw_countdown(
     *,
     sung_color: tuple[int, int, int, int] = (255, 196, 72, 255),
     bar_color: tuple[int, int, int, int] = (8, 6, 4, 196),
+    y_offset: int = 0,
 ) -> Image.Image:
     profile = profile or get_profile(None)
-    strip = _draw_strip(layout, layout["start"] - 1, profile, bar_color=bar_color)
+    strip = _draw_strip(layout, layout["start"] - 1, profile, bar_color=bar_color, y_offset=y_offset)
     font = load_font(72)
     digit = str(number)
     draw = ImageDraw.Draw(strip)
     box = draw.textbbox((0, 0), digit, font=font)
     x = max(0, profile.safe_left) + 56
-    y = (profile.strip_rect[3] - (box[3] - box[1])) // 2 - box[1]
+    y = max(0, int(y_offset)) + (profile.strip_rect[3] - (box[3] - box[1])) // 2 - box[1]
     draw.text((x + 2, y + 3), digit, font=font, fill=(0, 0, 0, 190))
     draw.text((x, y), digit, font=font, fill=sung_color)
     return strip
@@ -350,10 +379,11 @@ def _draw_interlude(
     lyric_color: tuple[int, int, int, int],
     bar_color: tuple[int, int, int, int],
     alpha: float = 1.0,
+    y_offset: int = 0,
 ) -> Image.Image:
     width = profile.width
     strip_height = profile.strip_rect[3]
-    strip = Image.new("RGBA", (width, strip_height), (0, 0, 0, 0))
+    strip = Image.new("RGBA", (width, strip_height + max(0, int(y_offset))), (0, 0, 0, 0))
     font = load_font(max(28, int(profile.lyric_font_size * 0.82)))
     small = load_font(max(18, int(profile.lyric_font_size * 0.5)))
     draw = ImageDraw.Draw(strip)
@@ -364,7 +394,7 @@ def _draw_interlude(
     bar_width = min(width - max(0, profile.safe_left) - max(0, profile.safe_right), max(box[2] - box[0], sub_box[2] - sub_box[0]) + 120)
     bar_height = (box[3] - box[1]) + (sub_box[3] - sub_box[1]) + (70 if subtitle else 54)
     bar_x = (width - bar_width) // 2
-    bar_y = (strip_height - bar_height) // 2
+    bar_y = max(0, int(y_offset)) + (strip_height - bar_height) // 2
     strip.alpha_composite(Image.new("RGBA", (bar_width, bar_height), bar_color), (bar_x, bar_y))
     title_x = (width - (box[2] - box[0])) // 2
     title_y = bar_y + 24
@@ -391,41 +421,62 @@ def _frame_at(
     lyric_color: tuple[int, int, int, int] = (255, 248, 236, 255),
     sung_color: tuple[int, int, int, int] = (255, 196, 72, 255),
     bar_color: tuple[int, int, int, int] = (8, 6, 4, 196),
+    chapters: list[dict] | None = None,
+    chapter_style: dict | None = None,
+    chapter_starts: set[int] | None = None,
+    band: int = 0,
 ) -> Image.Image:
     profile = profile or get_profile(None)
     if song_time < 0:
         return blank
-    mode, layout, number = cue_at(layouts, song_time)
+    mode, layout, number = cue_at(layouts, song_time, chapter_starts)
     if mode == "sing" and layout is not None:
-        return _draw_strip(layout, song_time, profile, bar_color=bar_color)
-    if mode == "countdown" and layout is not None:
-        return _draw_countdown(
+        frame = _draw_strip(
+            layout, song_time, profile, bar_color=bar_color, y_offset=band
+        )
+    elif mode == "countdown" and layout is not None:
+        frame = _draw_countdown(
             layout,
             number,
             profile,
             sung_color=sung_color,
             bar_color=bar_color,
+            y_offset=band,
         )
-    for item in interludes or []:
-        if item["start"] <= song_time <= item["end"]:
-            fade = float(item.get("fade") or 0.0)
-            alpha = 1.0
-            if fade > 0:
-                alpha = min(
-                    1.0,
-                    max(0.0, (song_time - item["start"]) / fade),
-                    max(0.0, (item["end"] - song_time) / fade),
+    else:
+        frame = None
+        for item in interludes or []:
+            if item["start"] <= song_time <= item["end"]:
+                fade = float(item.get("fade") or 0.0)
+                alpha = 1.0
+                if fade > 0:
+                    alpha = min(
+                        1.0,
+                        max(0.0, (song_time - item["start"]) / fade),
+                        max(0.0, (item["end"] - song_time) / fade),
+                    )
+                frame = _draw_interlude(
+                    item.get("text") or "Nhạc dạo",
+                    item.get("next_line") or "",
+                    bool(item.get("show_next_line")),
+                    profile,
+                    lyric_color=lyric_color,
+                    bar_color=bar_color,
+                    alpha=alpha,
+                    y_offset=band,
                 )
-            return _draw_interlude(
-                item.get("text") or "Nhạc dạo",
-                item.get("next_line") or "",
-                bool(item.get("show_next_line")),
-                profile,
-                lyric_color=lyric_color,
-                bar_color=bar_color,
-                alpha=alpha,
-            )
-    return blank
+                break
+        if frame is None:
+            frame = blank
+    chapter = _chapter_at(chapters, song_time)
+    if (
+        chapter is not None
+        and song_time >= float(chapter.get("subtitle_start") or 0)
+        and float(chapter.get("subtitle_start") or 0) > 0
+    ):
+        frame = frame.copy()
+        draw_subtitle(frame, chapter, chapter_style, profile, band=band)
+    return frame
 
 
 def _waveform_rect(plan: dict, profile: RenderProfile) -> tuple[int, int, int, int] | None:
@@ -460,6 +511,9 @@ def _overlay_text(
     waveform_path: Path | None = None,
     total_frames: int | None = None,
     song_duration: float | None = None,
+    chapters: list[dict] | None = None,
+    chapter_cards: list[dict] | None = None,
+    chapter_card_style: dict | None = None,
     progress=None,
 ) -> None:
     """Stream lyric frames into FFmpeg. Nothing is written as a PNG sequence."""
@@ -473,17 +527,32 @@ def _overlay_text(
     bar_color = (bar_color[0], bar_color[1], bar_color[2], int(typo["bar_opacity"]))
     strip_height = profile.strip_rect[3]
     strip_top = profile.strip_rect[1]
-    font_size = _fit_lyric_font_size(
+    band = chapter_band_height(chapter_card_style or {})
+    canvas_height = strip_height + band
+    groups: dict[str, list[dict]] = {}
+    for line in lines:
+        groups.setdefault(str(line.get("chapter_id") or ""), []).append(line)
+    fallback_size = _fit_lyric_font_size(
         lines,
         profile,
         base_size=typo.get("lyric_size"),
         row_gap=typo.get("row_gap"),
     )
+    chapter_sizes = {
+        key: _fit_lyric_font_size(
+            group,
+            profile,
+            base_size=typo.get("lyric_size"),
+            row_gap=typo.get("row_gap"),
+        )
+        for key, group in groups.items()
+        if key
+    }
     layouts = [
         _render_text_pair(
             line,
             profile,
-            font_size,
+            chapter_sizes.get(str(line.get("chapter_id") or ""), fallback_size),
             lyric_color=lyric_color,
             sung_color=sung_color,
             row_gap=typo.get("row_gap"),
@@ -492,14 +561,29 @@ def _overlay_text(
         )
         for line in lines
     ]
+    chapter_starts = {
+        index for index, line in enumerate(lines) if bool(line.get("chapter_start"))
+    }
     interludes = interlude_ranges(lines, pres, countdown=COUNTDOWN, long_gap=LONG_GAP)
+    if chapters:
+        boundary_starts = {
+            round(float(line.get("start") or 0), 3)
+            for line in lines
+            if bool(line.get("chapter_start"))
+        }
+        interludes = [
+            item
+            for item in interludes
+            if round(float(item.get("end") or 0) + COUNTDOWN, 3) not in boundary_starts
+        ]
     if total_frames is not None and total_frames > 0:
         frame_count = max(1, int(math.ceil(total_frames * TEXT_FPS / max(1, profile.fps))))
     else:
         frame_count = max(1, int(round(total_duration * TEXT_FPS)))
-    blank = Image.new("RGBA", (profile.width, strip_height), (0, 0, 0, 0))
+    blank = Image.new("RGBA", (profile.width, canvas_height), (0, 0, 0, 0))
     command = ["ffmpeg", "-y", "-i", str(slideshow)]
-    if waveform_path is not None and Path(waveform_path).is_file():
+    has_waveform = waveform_path is not None and Path(waveform_path).is_file()
+    if has_waveform:
         command += ["-i", str(waveform_path)]
     command += [
         "-f",
@@ -507,40 +591,69 @@ def _overlay_text(
         "-pixel_format",
         "rgba",
         "-video_size",
-        f"{profile.width}x{strip_height}",
+        f"{profile.width}x{canvas_height}",
         "-framerate",
         str(TEXT_FPS),
         "-i",
         "pipe:0",
     ]
-    text_index = 2 if waveform_path is not None and Path(waveform_path).is_file() else 1
-    if text_index == 2:
+    text_index = 2 if has_waveform else 1
+    cards = [
+        card
+        for card in (chapter_cards or [])
+        if str(card.get("path") or "") and Path(str(card.get("path"))).is_file()
+    ]
+    for card in cards:
+        command += ["-i", str(card["path"])]
+    filters: list[str] = []
+    if has_waveform:
         rect = _waveform_rect(wave, profile)
         wave_end = cover_duration + (
             float(song_duration) if song_duration is not None else max(0.0, total_duration - cover_duration)
         )
-        if rect is None:
-            filter_graph = (
-                f"[{text_index}:v]fps={profile.fps},format=rgba[text];"
-                f"[0:v][text]overlay=0:{strip_top}:format=auto:shortest=1,format=yuv420p"
+        if rect is not None:
+            x, y, _w, _h = rect
+            if band > 0:
+                # The persistent chapter subtitle lives in the top band just
+                # above the lyric strip. Move the waveform above that band.
+                y = max(0, min(y, strip_top - band - _h - 8))
+            cards_enable = "".join(
+                f"*(1-between(t,{float(card.get('picture_start') or 0):.3f},{float(card.get('picture_end') or 0):.3f}))"
+                for card in cards
+            )
+            filters.append("[1:v]format=rgba[wave]")
+            filters.append(
+                "[0:v][wave]overlay="
+                f"x={x}:y={y}:format=auto:eof_action=pass:"
+                f"enable='between(t,{cover_duration:.3f},{wave_end:.3f}){cards_enable}'[base0]"
             )
         else:
-            x, y, _w, _h = rect
-            filter_graph = (
-                f"[1:v]format=rgba[wave];"
-                f"[0:v][wave]overlay=x={x}:y={y}:format=auto:eof_action=pass:"
-                f"enable='between(t,{cover_duration:.3f},{wave_end:.3f})'[base];"
-                f"[{text_index}:v]fps={profile.fps},format=rgba[text];"
-                f"[base][text]overlay=0:{strip_top}:format=auto:shortest=1,format=yuv420p"
-            )
+            filters.append("[0:v]null[base0]")
     else:
-        filter_graph = (
-            f"[1:v]fps={profile.fps},format=rgba[text];"
-            f"[0:v][text]overlay=0:{strip_top}:format=auto:shortest=1,format=yuv420p"
+        filters.append("[0:v]null[base0]")
+    filters.append(f"[{text_index}:v]fps={profile.fps},format=rgba[text]")
+    filters.append(
+        f"[base0][text]overlay=0:{strip_top - band}:format=auto:shortest=1[base1]"
+    )
+    current = 1
+    for index, card in enumerate(cards):
+        start = float(card.get("picture_start") or 0)
+        end = float(card.get("picture_end") or start)
+        card_index = text_index + 1 + index
+        filters.append(
+            f"[{card_index}:v]format=rgba,setpts=PTS-STARTPTS+{start:.3f}/TB[card{index}]"
         )
+        filters.append(
+            f"[base{current}][card{index}]overlay=0:0:format=auto:"
+            f"enable='between(t,{start:.3f},{end:.3f})':eof_action=pass[base{current + 1}]"
+        )
+        current += 1
+    filters.append(f"[base{current}]format=yuv420p[out]")
     command += [
         "-filter_complex",
-        filter_graph,
+        ";".join(filters),
+        "-map",
+        "[out]",
         "-c:v",
         "libx264",
         "-preset",
@@ -583,6 +696,10 @@ def _overlay_text(
                 lyric_color=lyric_color,
                 sung_color=sung_color,
                 bar_color=bar_color,
+                chapters=chapters,
+                chapter_style=chapter_card_style,
+                chapter_starts=chapter_starts,
+                band=band,
             )
             process.stdin.write(frame.tobytes())
             if index % 96 == 0:

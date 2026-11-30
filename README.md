@@ -116,6 +116,22 @@ Ba phần này nằm trong **Khai báo** (mục **Hiệu ứng thêm**, **Trang 
   `0.63` cho 9:16), kiểu bars/line/dots, chạy theo tiến trình bài hát. Kéo vị trí trong
   tab **Waveform** của drawer Xuất; toạ độ được lưu ngay vào dự án.
 
+## Tổ khúc nhiều chương
+
+Trang **Tổ khúc** (`/suite`) ghép nhiều dự án chương thành một bản, dùng chung cover
+và title nhưng mỗi chương có ảnh nền riêng.
+
+- Mỗi chương vẫn là một dự án `.karaoke.json` bình thường. Tạo/chỉnh lời, tách stem
+  và căn timing bằng flow hiện có; tổ khúc chỉ tham chiếu tới các project đó.
+- Thêm chương bằng nút **Thêm chương**, chọn project đã căn lời. Đổi thứ tự bằng
+  nút lên/xuống, mở lại chương bằng **Mở chương**.
+- Tiêu đề chương có 2 kiểu: xuất hiện ở vùng subtitle hoặc giữa khung; sau khi vào
+  lời hoặc sau N giây thì thu gọn về góc dưới trái (hoặc trên dải lời).
+- **Xuất tổ khúc** ghép audio gốc/instrumental, dịch timing và dựng một lần; kết quả
+  vẫn là hai video `(có giọng)` và `(không lời)`.
+- Bản hiện tại cắt thẳng giữa chương. Fade/crossfade là bước P2 trong
+  `docs/suite-medley-plan.md`.
+
 ## Đăng YouTube
 
 Trang **Đăng bài** (`/publish`) cho phép kết nối một kênh YouTube, lưu nháp nội dung và
@@ -201,9 +217,13 @@ karaoke/
   living.py      # hiệu ứng nền động (mưa, khói, nước…)
   assets.py      # lưu clip Studio thành asset ổn định
   background.py  # dựng nền có hiệu ứng trước, rồi overlay lời và ghép tiếng
+  suite.py       # biên dịch tổ khúc: ghép audio, timing, background timeline
+  chapter_cards.py  # title/subtitle chương
   render.py      # dựng chữ, đếm ngược, overlay và mux
 web/
   src/app        # trang Next.js
+  src/app/suite  # trang tổ khúc
+  src/components/suite/suite-workspace.tsx
   src/components/maker-form.tsx      # điều phối các bước
   src/components/home-gate.tsx       # tạo mới / mở dự án
   src/components/project-setup.tsx   # khai báo
