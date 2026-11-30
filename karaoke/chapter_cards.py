@@ -12,14 +12,16 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import shutil
 import subprocess
+import uuid
 from pathlib import Path
 from typing import Any
 
 from PIL import Image, ImageDraw
 
-from karaoke.media import MediaError, load_font
+from karaoke.media import MediaError, load_font, probe_duration
 from karaoke.profiles import RenderProfile
 
 CHAPTER_CARD_VERSION = 2
@@ -113,7 +115,7 @@ def subtitle_text(chapter: dict, style: dict | None = None) -> str:
     title = " ".join(str(chapter.get("title") or "").split())
     try:
         text = style["subtitle_format"].format(label=label, title=title)
-    except (KeyError, ValueError):
+    except (KeyError, ValueError, IndexError, AttributeError):
         text = f"{label} · {title}" if label and title else (label or title)
     return " ".join(text.split())
 
@@ -205,13 +207,32 @@ def _wrap_text(draw: ImageDraw.ImageDraw, text: str, font, max_width: float) -> 
     return lines
 
 
-def _fit_font(draw: ImageDraw.ImageDraw, text: str, size: int, max_width: float):
+def _fit_wrapped_font(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    size: int,
+    max_width: float,
+    max_lines: int = 2,
+):
     size = max(12, int(size))
-    font = load_font(size)
-    while size > 14 and draw.textlength(text, font=font) > max_width:
-        size = max(14, int(size * 0.9))
+    while size > 14:
         font = load_font(size)
-    return font
+        lines = _wrap_text(draw, text, font, max_width)
+        widest = max((draw.textlength(line, font=font) for line in lines), default=0)
+        if len(lines) <= max_lines and widest <= max_width:
+            return font, lines
+        size = max(14, int(size * 0.9))
+    font = load_font(size)
+    lines = _wrap_text(draw, text, font, max_width)
+    if len(lines) > max_lines:
+        lines = lines[:max_lines]
+        lines[-1] = lines[-1].rstrip() + "…"
+    return font, lines
+
+
+def text_max_width(profile: RenderProfile) -> float:
+    safe = max(0, profile.safe_left) + max(0, profile.safe_right)
+    return max(80.0, min(profile.width * 0.86, profile.width - 96) - safe)
 
 
 def _draw_centered(
@@ -225,32 +246,63 @@ def _draw_centered(
     shadow: bool,
     stroke: int,
     alpha: float = 1.0,
+    lines: list[str] | None = None,
 ) -> None:
-    if not text:
+    lines = [line for line in (lines or [text]) if line]
+    if not lines:
         return
     color = (fill[0], fill[1], fill[2], int(max(0, min(255, fill[3] * alpha))))
-    box = draw.textbbox((0, 0), text, font=font, stroke_width=stroke)
-    width = box[2] - box[0]
-    height = box[3] - box[1]
-    x = center_x - width / 2
-    y = center_y - height / 2 - box[1]
-    if shadow:
+    if len(lines) == 1:
+        line = lines[0]
+        box = draw.textbbox((0, 0), line, font=font, stroke_width=stroke)
+        width = box[2] - box[0]
+        height = box[3] - box[1]
+        x = center_x - width / 2
+        y = center_y - height / 2 - box[1]
+        if shadow:
+            draw.text(
+                (x + 2, y + 3),
+                line,
+                font=font,
+                fill=(0, 0, 0, int(160 * alpha)),
+                stroke_width=stroke,
+                stroke_fill=(0, 0, 0, int(160 * alpha)),
+            )
         draw.text(
-            (x + 2, y + 3),
-            text,
+            (x, y),
+            line,
             font=font,
-            fill=(0, 0, 0, int(160 * alpha)),
+            fill=color,
             stroke_width=stroke,
-            stroke_fill=(0, 0, 0, int(160 * alpha)),
+            stroke_fill=(0, 0, 0, int(170 * alpha)) if stroke else None,
         )
-    draw.text(
-        (x, y),
-        text,
-        font=font,
-        fill=color,
-        stroke_width=stroke,
-        stroke_fill=(0, 0, 0, int(170 * alpha)) if stroke else None,
-    )
+        return
+    metrics = font.getmetrics()
+    line_height = metrics[0] + metrics[1] + 8
+    total_height = line_height * len(lines)
+    start_y = center_y - total_height / 2
+    for index, line in enumerate(lines):
+        box = draw.textbbox((0, 0), line, font=font, stroke_width=stroke)
+        width = box[2] - box[0]
+        x = center_x - width / 2
+        y = start_y + index * line_height - box[1]
+        if shadow:
+            draw.text(
+                (x + 2, y + 3),
+                line,
+                font=font,
+                fill=(0, 0, 0, int(160 * alpha)),
+                stroke_width=stroke,
+                stroke_fill=(0, 0, 0, int(160 * alpha)),
+            )
+        draw.text(
+            (x, y),
+            line,
+            font=font,
+            fill=color,
+            stroke_width=stroke,
+            stroke_fill=(0, 0, 0, int(170 * alpha)) if stroke else None,
+        )
 
 
 def render_chapter_card(
@@ -283,7 +335,7 @@ def render_chapter_card(
     strip_height = profile.strip_rect[3]
     enter_size = int(style["title_size"])
     rest_size = int(style["subtitle_size"])
-    max_width = max(120.0, width * 0.86 - max(0, profile.safe_left) - max(0, profile.safe_right))
+    max_width = text_max_width(profile)
     if style["enter_position"] == "center":
         enter_x = width / 2
         enter_y = height * 0.42
@@ -292,9 +344,12 @@ def render_chapter_card(
         enter_y = strip_top - enter_size * 0.9
     subtitle = subtitle_text(card, style) or title_text
 
-    fade_in = max(0.0, float(style["fade_in"]))
-    collapse_duration = max(0.05, float(style["collapse_duration"]))
+    fade_in = min(max(0.0, float(style["fade_in"])), duration)
+    collapse_duration = min(max(0.05, float(style["collapse_duration"])), duration)
     collapse_start = max(0.0, duration - collapse_duration)
+    temporary = destination.with_name(
+        f".{destination.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp.mov"
+    )
     command = [
         "ffmpeg",
         "-y",
@@ -313,7 +368,7 @@ def render_chapter_card(
         "-pix_fmt",
         "argb",
         "-an",
-        str(destination),
+        str(temporary),
     ]
     process = subprocess.Popen(
         command,
@@ -338,8 +393,8 @@ def render_chapter_card(
             # collapse it becomes the subtitle text and animates to the small
             # resting style, so the last card frame matches render.py exactly.
             active_text = title_text if progress <= 0 else subtitle
-            enter_font = _fit_font(draw, active_text, enter_size, max_width)
-            rest_font = _fit_font(draw, active_text, rest_size, max_width)
+            enter_font, enter_lines = _fit_wrapped_font(draw, active_text, enter_size, max_width)
+            rest_font, rest_lines = _fit_wrapped_font(draw, active_text, rest_size, max_width)
             if style["rest_position"] == "bottom_left":
                 rest_width = draw.textlength(active_text, font=rest_font)
                 rest_x = max(float(profile.safe_left) + 48.0, 48.0) + rest_width / 2
@@ -366,6 +421,7 @@ def render_chapter_card(
                 shadow=bool(style["shadow"]),
                 stroke=int(style["stroke"]),
                 alpha=alpha,
+                lines=enter_lines if progress <= 0 else rest_lines,
             )
             process.stdin.write(image.tobytes())
             if index % 48 == 0:
@@ -382,8 +438,17 @@ def render_chapter_card(
         except Exception:
             pass
         process.stderr.close()
-    if code != 0 or not destination.is_file():
-        raise MediaError(error or "Không tạo được title card chương.")
+    try:
+        if code != 0 or not temporary.is_file():
+            raise MediaError(error or "Không tạo được title card chương.")
+        actual = float(probe_duration(temporary))
+        if abs(actual - duration) > max(0.2, duration * 0.1):
+            raise MediaError(
+                f"Title card không đúng thời lượng ({actual:.2f}s, cần {duration:.2f}s)."
+            )
+        os.replace(temporary, destination)
+    finally:
+        temporary.unlink(missing_ok=True)
     return destination
 
 
@@ -420,8 +485,8 @@ def draw_subtitle(
         return
     draw = ImageDraw.Draw(canvas)
     size = int(style["subtitle_size"])
-    max_width = max(80.0, profile.width - max(0, profile.safe_left) - max(0, profile.safe_right) - 96)
-    font = _fit_font(draw, text, size, max_width)
+    max_width = text_max_width(profile)
+    font, lines = _fit_wrapped_font(draw, text, size, max_width)
     fill = _hex_rgba(style["subtitle_color"])
     box = draw.textbbox((0, 0), text, font=font)
     width = box[2] - box[0]
@@ -441,6 +506,7 @@ def draw_subtitle(
         fill=fill,
         shadow=bool(style["shadow"]),
         stroke=int(style["stroke"]),
+        lines=lines,
     )
 
 
@@ -467,10 +533,18 @@ def ensure_chapter_cards(
             )
             item["card_hash"] = identity
         path = card_path(cache_dir, identity)
+        expected = max(0.0, float(item.get("song_end") or 0) - float(item.get("song_start") or 0))
         if path.is_file() and path.stat().st_size > 0:
-            item["path"] = str(path)
-            resolved.append(item)
-            continue
+            try:
+                actual = float(probe_duration(path))
+                valid = abs(actual - expected) <= max(0.2, expected * 0.1)
+            except MediaError:
+                valid = False
+            if valid:
+                item["path"] = str(path)
+                resolved.append(item)
+                continue
+            path.unlink(missing_ok=True)
         if not make:
             raise MediaError("Chưa có ffmpeg để dựng title card chương.")
         render_chapter_card(item, style, profile, path, log)

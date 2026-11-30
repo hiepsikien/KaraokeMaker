@@ -18,6 +18,8 @@ import { IconExternal, IconFolder, IconPlus, IconRefresh, IconSave, IconTrash } 
 import { useNotices } from "@/components/ui/toast";
 import { PROFILE_OPTIONS, fileName } from "@/lib/format";
 import { readError } from "@/lib/api";
+import { useDirty } from "@/lib/dirty";
+import { trackJob } from "@/lib/jobs";
 import type { ChapterCardSettings, SuiteChapter } from "@/lib/types";
 
 type Suite = {
@@ -45,6 +47,7 @@ type ChapterInfo = SuiteChapter & {
   cover_image?: string;
   background_images?: string[];
   path?: string;
+  missing?: boolean;
 };
 
 type Job = {
@@ -111,6 +114,7 @@ export function SuiteWorkspace() {
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [job, setJob] = useState<Job | null>(null);
+  const [dirty, setDirty] = useState(false);
 
   async function hydrateChapters(chapters: SuiteChapter[]) {
     const hydrated = await Promise.all(
@@ -130,14 +134,30 @@ export function SuiteWorkspace() {
             status: info.status,
             has_original: info.has_original,
             has_instrumental: info.has_instrumental,
+            missing: false,
             image: chapter.image || info.background_images?.[0] || info.cover_image || "",
           };
         } catch {
-          return chapter;
+          return { ...chapter, missing: true, line_count: 0 };
         }
       }),
     );
-    setSuite((current) => ({ ...current, chapters: hydrated }));
+    setSuite((current) => ({
+      ...current,
+      chapters: current.chapters.map((chapter, index) => {
+        const info = hydrated[index] as ChapterInfo | undefined;
+        if (!info) return chapter;
+        return {
+          ...chapter,
+          line_count: info.line_count,
+          status: info.status,
+          has_original: info.has_original,
+          has_instrumental: info.has_instrumental,
+          missing: info.missing,
+          image: chapter.image || info.image,
+        };
+      }),
+    }));
   }
 
   useEffect(() => {
@@ -155,6 +175,7 @@ export function SuiteWorkspace() {
           if (project.kind !== "suite") throw new Error("File này không phải tổ khúc.");
           const loaded = suiteFromProject(project as Partial<Suite>);
           setSuite(loaded);
+          setDirty(false);
           void hydrateChapters(loaded.chapters);
         })
         .catch((reason: unknown) => setError(String(reason)))
@@ -164,6 +185,7 @@ export function SuiteWorkspace() {
     setLoading(false);
     if (isNew) {
       setSuite(emptySuite());
+      setDirty(false);
       fetch("/api/defaults")
         .then((response) => response.json())
         .then((data: { output_dir?: string }) => {
@@ -197,8 +219,16 @@ export function SuiteWorkspace() {
   const output = useMemo(() => suite.outputs || job?.outputs || null, [suite.outputs, job?.outputs]);
   const rendering = job?.status === "rendering" || busy === "render";
 
+  useDirty(
+    "karaoke.suite",
+    dirty,
+    async () => Boolean(await save()),
+    () => setDirty(false),
+  );
+
   function update<K extends keyof Suite>(key: K, value: Suite[K]) {
     setSuite((current) => ({ ...current, [key]: value }));
+    setDirty(true);
   }
 
   function updateCard<K extends keyof ChapterCardSettings>(key: K, value: ChapterCardSettings[K]) {
@@ -206,6 +236,7 @@ export function SuiteWorkspace() {
       ...current,
       chapter_card: { ...current.chapter_card, [key]: value },
     }));
+    setDirty(true);
   }
 
   function updateChapter(index: number, patch: Partial<ChapterInfo>) {
@@ -215,6 +246,7 @@ export function SuiteWorkspace() {
         itemIndex === index ? { ...chapter, ...patch } : chapter,
       ),
     }));
+    setDirty(true);
   }
 
   async function browse(kind: string): Promise<string[]> {
@@ -266,6 +298,37 @@ export function SuiteWorkspace() {
     }
   }
 
+  async function relinkChapter(index: number) {
+    const paths = await browse("project");
+    const path = paths[0];
+    if (!path) return;
+    setBusy("relink");
+    try {
+      const response = await fetch("/api/suites/chapter-info", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path }),
+      });
+      if (!response.ok) throw new Error(await readError(response));
+      const info = (await response.json()) as ChapterInfo;
+      const current = suite.chapters[index];
+      updateChapter(index, {
+        project: info.path || path,
+        title: current?.title || info.title,
+        image: current?.image || info.background_images?.[0] || info.cover_image || "",
+        line_count: info.line_count,
+        status: info.status,
+        has_original: info.has_original,
+        has_instrumental: info.has_instrumental,
+        missing: false,
+      });
+    } catch (reason) {
+      push({ tone: "error", message: String(reason) });
+    } finally {
+      setBusy("");
+    }
+  }
+
   function moveChapter(index: number, delta: number) {
     const next = [...suite.chapters];
     const target = index + delta;
@@ -303,6 +366,7 @@ export function SuiteWorkspace() {
       const project = (await response.json()) as Partial<Suite>;
       const saved = suiteFromProject(project);
       setSuite(saved);
+      setDirty(false);
       if (saved.path) {
         window.history.replaceState(null, "", `/suite?project=${encodeURIComponent(saved.path)}`);
       }
@@ -354,7 +418,9 @@ export function SuiteWorkspace() {
       });
       if (!response.ok) throw new Error(await readError(response));
       const data = (await response.json()) as { id: string };
-      setJob({ id: data.id, status: "rendering", error: "", log: [], render_percent: 0 });
+      const initial = { id: data.id, status: "rendering" as const, error: "", log: [], render_percent: 0, outputs: null, lines: null, duration: 0 };
+      setJob(initial);
+      trackJob(data.id, initial);
     } catch (reason) {
       const message = String(reason);
       setError(message);
@@ -375,10 +441,10 @@ export function SuiteWorkspace() {
         description="Ghép nhiều dự án chương thành một bản. Mỗi chương có ảnh nền, title và subtitle riêng."
         actions={
           <>
-            <button type="button" className={btnSecondary} onClick={() => void addChapter()} disabled={busy !== ""}>
+            <button type="button" className={btnSecondary} onClick={() => void addChapter()} disabled={busy !== "" || rendering}>
               <IconPlus /> Thêm chương
             </button>
-            <button type="button" className={btnSecondary} onClick={() => void save()} disabled={busy !== ""}>
+            <button type="button" className={btnSecondary} onClick={() => void save()} disabled={busy !== "" || rendering}>
               <IconSave /> {busy === "save" ? "Đang lưu…" : "Lưu"}
             </button>
             <button
@@ -561,7 +627,7 @@ export function SuiteWorkspace() {
               action={
                 <div className="flex items-center gap-2">
                   <Badge tone="info">{readyChapters}/{totalChapters} chương</Badge>
-                  <button type="button" className={btnSecondary} onClick={() => void addChapter()} disabled={busy !== ""}>
+                  <button type="button" className={btnSecondary} onClick={() => void addChapter()} disabled={busy !== "" || rendering}>
                     <IconPlus className="h-3.5 w-3.5" /> Thêm chương
                   </button>
                 </div>
@@ -594,8 +660,8 @@ export function SuiteWorkspace() {
                           onChange={(event) => updateChapter(index, { label: event.target.value })}
                           placeholder="Chương 1"
                         />
-                        <Badge tone={info.line_count ? "success" : "muted"}>
-                          {info.line_count ? `${info.line_count} câu` : "Chưa căn"}
+                        <Badge tone={info.missing ? "danger" : info.line_count ? "success" : "muted"}>
+                          {info.missing ? "Thiếu project" : info.line_count ? `${info.line_count} câu` : "Chưa căn"}
                         </Badge>
                       </div>
                       <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-[var(--muted)]">
@@ -616,9 +682,17 @@ export function SuiteWorkspace() {
                           onClick={() => {
                             if (chapter.project) window.open(`/project?project=${encodeURIComponent(chapter.project)}`, "_blank");
                           }}
-                          disabled={!chapter.project}
+                          disabled={!chapter.project || info.missing}
                         >
                           <IconExternal className="h-3 w-3" /> Mở chương
+                        </button>
+                        <button
+                          type="button"
+                          className={btnGhost}
+                          onClick={() => void relinkChapter(index)}
+                          disabled={busy !== "" || rendering}
+                        >
+                          <IconFolder className="h-3 w-3" /> Đổi project
                         </button>
                         <button type="button" className={btnGhost} onClick={() => moveChapter(index, -1)} disabled={index === 0}>
                           ↑

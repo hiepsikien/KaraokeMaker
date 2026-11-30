@@ -2045,6 +2045,9 @@ def render_videos(
                         typography=typography or {},
                         waveform=waveform_plan,
                         waveform_hash="",
+                        chapters=chapters,
+                        chapter_cards=chapter_cards,
+                        chapter_card_style=chapter_card_style,
                     )
                     picture_path = _picture_path(output_dir, picture_identity)
                     picture_path.parent.mkdir(parents=True, exist_ok=True)

@@ -146,6 +146,7 @@ _STUDIO_JOB_PATTERN = re.compile(r"^[0-9a-f]{32}$")
 # Full-resolution renders are CPU-heavy. Auto-render after Apply can enqueue
 # several in a row, so cap how many FFmpeg encodes run at once.
 _STUDIO_RENDER_SEMAPHORE = threading.Semaphore(2)
+_suite_renders: set[str] = set()
 
 
 class BrowseRequest(BaseModel):
@@ -1324,6 +1325,9 @@ def save_suite(body: ProjectFieldsRequest):
         raise HTTPException(status_code=400, detail="Thiếu đường dẫn tổ khúc.")
     try:
         existing, source = load_suite(path_text)
+        with _lock:
+            if str(source.resolve()) in _suite_renders:
+                raise HTTPException(status_code=409, detail="Tổ khúc đang xuất; không thể lưu lúc này.")
         payload = dict(existing)
         for key in body.model_fields_set:
             if key in {"project_path", "kind"}:
@@ -1407,6 +1411,11 @@ def start_suite_render(body: SuiteRenderRequest):
     except AccessError as error:
         raise HTTPException(status_code=403, detail=str(error)) from error
 
+    suite_key = str(path.resolve())
+    with _lock:
+        if suite_key in _suite_renders:
+            raise HTTPException(status_code=409, detail="Tổ khúc này đang xuất. Hãy đợi xong.")
+        _suite_renders.add(suite_key)
     job_id = uuid.uuid4().hex
     record = {
         "id": job_id,
@@ -1456,6 +1465,9 @@ def start_suite_render(body: SuiteRenderRequest):
             with _lock:
                 record["status"] = "error"
                 record["error"] = str(error)
+        finally:
+            with _lock:
+                _suite_renders.discard(suite_key)
 
     threading.Thread(target=worker, daemon=True).start()
     return {"id": job_id}

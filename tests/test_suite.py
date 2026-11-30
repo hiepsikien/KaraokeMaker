@@ -9,10 +9,17 @@ from pathlib import Path
 from PIL import Image
 
 from karaoke.access import grant
-from karaoke.chapter_cards import band_height, collapse_at, normalize_card_style, render_chapter_card
+from karaoke.chapter_cards import (
+    band_height,
+    collapse_at,
+    ensure_chapter_cards,
+    normalize_card_style,
+    render_chapter_card,
+    subtitle_text,
+)
 from karaoke.media import probe_duration
 from karaoke.project import project_from_fields, recent_projects, save_project
-from karaoke.suite import compile_suite, load_suite
+from karaoke.suite import _save_suite_outputs, compile_suite, load_suite
 
 
 def _wav(path: Path, seconds: float = 2.0) -> None:
@@ -134,6 +141,133 @@ class SuiteCompileTests(unittest.TestCase):
         self.assertAlmostEqual(probe_duration(Path(prepared["original_audio"])), 4.5, places=2)
         self.assertEqual(prepared["lines"][0]["chapter_id"], "ch01")
         self.assertTrue(prepared["lines"][0]["chapter_start"])
+
+    def test_truncated_merged_audio_rebuilds(self) -> None:
+        base = Path(tempfile.mkdtemp(prefix="suite-rebuild-"))
+        self.addCleanup(shutil.rmtree, base, ignore_errors=True)
+        grant(base)
+        chapter_paths = []
+        for index in (1, 2):
+            original = base / f"ch{index}.wav"
+            instrumental = base / f"ch{index}-inst.wav"
+            image = base / f"ch{index}.png"
+            _wav(original)
+            _wav(instrumental)
+            _image(image, (20 * index, 30, 40))
+            lines = [{"text": f"Câu {index}", "start": 0.2, "end": 1.0, "words": [{"text": "Câu", "start": 0.2, "end": 1.0}]}]
+            project = project_from_fields(
+                {
+                    "kind": "chapter",
+                    "title": f"Chương {index}",
+                    "artist": "Test",
+                    "original_audio": str(original),
+                    "vocal_audio": str(original),
+                    "instrumental_audio": str(instrumental),
+                    "cover_image": str(image),
+                    "background_images": [str(image)],
+                    "output_dir": str(base),
+                },
+                lines=lines,
+                status="aligned",
+            )
+            path = base / f"chapter{index}.karaoke.json"
+            save_project(path, project)
+            chapter_paths.append(path)
+        suite = project_from_fields(
+            {
+                "kind": "suite",
+                "title": "Rebuild Test",
+                "artist": "Test",
+                "cover_image": str(base / "ch1.png"),
+                "output_dir": str(base),
+                "chapters": [
+                    {"id": f"ch0{index}", "label": f"Chương {index}", "title": f"Bài {index}", "image": str(base / f"ch{index}.png"), "project": str(path)}
+                    for index, path in enumerate(chapter_paths, 1)
+                ],
+            },
+            status="draft",
+        )
+        suite_path = base / "Rebuild Test.karaoke.json"
+        save_project(suite_path, suite)
+        loaded, _ = load_suite(str(suite_path))
+        prepared = compile_suite(loaded, output_dir=base, log=lambda _: None)
+        Path(prepared["original_audio"]).write_bytes(b"partial")
+        prepared2 = compile_suite(loaded, output_dir=base, log=lambda _: None)
+        self.assertAlmostEqual(probe_duration(Path(prepared2["original_audio"])), 4.0, places=2)
+
+    def test_truncated_card_rebuilds(self) -> None:
+        from karaoke.profiles import get_profile
+
+        base = Path(tempfile.mkdtemp(prefix="suite-card-rebuild-"))
+        self.addCleanup(shutil.rmtree, base, ignore_errors=True)
+        grant(base)
+        card = {"chapter_id": "ch01", "title": "Bài thử", "song_start": 0.0, "song_end": 0.6}
+        first = ensure_chapter_cards([card], {}, get_profile("landscape_1080p"), base, lambda _: None)[0]
+        path = Path(first["path"])
+        path.write_bytes(b"partial")
+        second = ensure_chapter_cards([card], {}, get_profile("landscape_1080p"), base, lambda _: None)[0]
+        self.assertTrue(Path(second["path"]).is_file())
+        self.assertGreater(path.stat().st_size, 100)
+        self.assertAlmostEqual(probe_duration(path), 0.6, places=1)
+
+    def test_picture_identity_includes_chapter_metadata(self) -> None:
+        from types import SimpleNamespace
+        from karaoke.background import _picture_identity
+
+        build = SimpleNamespace(
+            hash="sha256:bg",
+            profile_fingerprint="profile",
+            total_frames=300,
+            cover_frames=30,
+        )
+        base = _picture_identity(build, [], chapters=[])
+        chapter = _picture_identity(
+            build,
+            [],
+            chapters=[{"id": "ch1", "start": 0, "end": 10, "subtitle_start": 2, "subtitle": "C1"}],
+        )
+        self.assertNotEqual(base, chapter)
+
+    def test_subtitle_format_tolerates_index_placeholder(self) -> None:
+        text = subtitle_text({"label": "Chương 1", "title": "Bài 1"}, {"subtitle_format": "{0}"})
+        self.assertIn("Chương 1", text)
+
+    def test_export_save_keeps_newer_user_metadata(self) -> None:
+        base = Path(tempfile.mkdtemp(prefix="suite-save-merge-"))
+        self.addCleanup(shutil.rmtree, base, ignore_errors=True)
+        grant(base)
+        image = base / "cover.png"
+        _image(image, (10, 20, 30))
+        suite = project_from_fields(
+            {"kind": "suite", "title": "Old Title", "artist": "Test", "output_dir": str(base), "cover_image": str(image)},
+            status="draft",
+        )
+        path = base / "Old Title.karaoke.json"
+        save_project(path, suite)
+        newer = project_from_fields({**suite, "title": "New Title"}, status="draft")
+        newer_path = base / "New Title.karaoke.json"
+        save_project(newer_path, newer)
+        path.unlink()
+        _save_suite_outputs(newer_path, {"vocal": "v.mp4"}, None)
+        loaded, _ = load_suite(str(newer_path))
+        self.assertEqual(loaded["title"], "New Title")
+        self.assertEqual(loaded["outputs"]["vocal"], "v.mp4")
+
+    def test_long_title_wraps_to_two_lines(self) -> None:
+        from PIL import ImageDraw
+
+        from karaoke.chapter_cards import _fit_wrapped_font, text_max_width
+        from karaoke.profiles import get_profile
+
+        profile = get_profile("landscape_1080p")
+        draw = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
+        _font, lines = _fit_wrapped_font(
+            draw,
+            "Một tiêu đề chương rất dài cần được tự động xuống dòng để không tràn khung hình",
+            120,
+            text_max_width(profile),
+        )
+        self.assertLessEqual(len(lines), 2)
 
     def test_recent_hides_referenced_chapter(self) -> None:
         base = Path(tempfile.mkdtemp(prefix="suite-recent-"))

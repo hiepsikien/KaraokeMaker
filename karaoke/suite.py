@@ -11,7 +11,9 @@ import copy
 import hashlib
 import json
 import math
+import os
 import subprocess
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -25,7 +27,7 @@ from karaoke.chapter_cards import (
 )
 from karaoke.errors import JobError
 from karaoke.media import IMAGE_SUFFIXES, MediaError, probe_duration, safe_title
-from karaoke.pipeline import normalize_edited_lines, unique_export_names
+from karaoke.pipeline import normalize_edited_lines, normalize_export_format, unique_export_names
 from karaoke.presentation import normalize_overlay_effects, normalize_presentation, normalize_typography, normalize_waveform
 from karaoke.profiles import get_profile
 from karaoke.project import load_project, project_from_fields, save_project
@@ -137,13 +139,21 @@ def _concat_track(
         command += ["-i", str(path)]
     filters: list[str] = []
     for index, (length, gap) in enumerate(zip(lengths, gaps)):
+        fade = min(0.03, max(0.0, length / 4))
+        fade_out_start = max(0.0, length - fade)
         filters.append(
             f"[{index}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
-            f"atrim=0:{length:.6f},apad=whole_dur={length + gap:.6f},"
+            f"atrim=0:{length:.6f},"
+            f"afade=t=in:st=0:d={fade:.6f},"
+            f"afade=t=out:st={fade_out_start:.6f}:d={fade:.6f},"
+            f"apad=whole_dur={length + gap:.6f},"
             f"asetpts=PTS-STARTPTS[a{index}]"
         )
     joined = "".join(f"[a{index}]" for index in range(len(inputs)))
     filters.append(f"{joined}concat=n={len(inputs)}:v=0:a=1[out]")
+    temporary = destination.with_name(
+        f".{destination.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp.wav"
+    )
     command += [
         "-filter_complex",
         ";".join(filters),
@@ -155,12 +165,22 @@ def _concat_track(
         "48000",
         "-ac",
         "2",
-        str(destination),
+        str(temporary),
     ]
-    process = subprocess.run(command, capture_output=True, text=True)
-    if process.returncode != 0:
-        tail = (process.stderr or "").strip().splitlines()
-        raise MediaError(tail[-1] if tail else "Không ghép được audio tổ khúc.")
+    try:
+        process = subprocess.run(command, capture_output=True, text=True)
+        if process.returncode != 0:
+            tail = (process.stderr or "").strip().splitlines()
+            raise MediaError(tail[-1] if tail else "Không ghép được audio tổ khúc.")
+        expected = sum(lengths) + sum(gaps)
+        actual = float(probe_duration(temporary))
+        if abs(actual - expected) > max(0.5, expected * 0.01):
+            raise MediaError(
+                f"Audio ghép không đúng thời lượng ({actual:.2f}s, cần {expected:.2f}s)."
+            )
+        os.replace(temporary, destination)
+    finally:
+        temporary.unlink(missing_ok=True)
     log(f"Đã ghép {len(inputs)} chương vào {destination.name}.")
 
 
@@ -184,25 +204,36 @@ def _concat_audio(
         "instrumental": str(instrumental),
         "chapters": [],
     }
-    if original.is_file() and instrumental.is_file():
-        if manifest_path.is_file():
-            try:
-                cached = json.loads(manifest_path.read_text(encoding="utf-8"))
-                if int(cached.get("schema_version") or 0) == SUITE_SCHEMA_VERSION:
-                    return original, instrumental, cached
-            except (OSError, json.JSONDecodeError):
-                pass
-        return original, instrumental, manifest
+    expected = sum(lengths) + sum(gaps)
+    cached_manifest: dict | None = None
+    if original.is_file() and instrumental.is_file() and manifest_path.is_file():
+        try:
+            cached = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if int(cached.get("schema_version") or 0) == SUITE_SCHEMA_VERSION:
+                cached_manifest = cached
+        except (OSError, json.JSONDecodeError):
+            cached_manifest = None
+    if cached_manifest is not None:
+        try:
+            original_ok = abs(float(probe_duration(original)) - expected) <= max(0.5, expected * 0.01)
+            instrumental_ok = abs(float(probe_duration(instrumental)) - expected) <= max(0.5, expected * 0.01)
+        except MediaError:
+            original_ok = instrumental_ok = False
+        if original_ok and instrumental_ok:
+            return original, instrumental, cached_manifest
+    # A partial/corrupt WAV must never be reused. Drop both before rebuilding.
+    original.unlink(missing_ok=True)
+    instrumental.unlink(missing_ok=True)
 
     _concat_track(
-        [Path(str(chapter["project"]["original_audio"])) for chapter in chapters],
+        [Path(str(chapter["project"]["original_audio"])).expanduser() for chapter in chapters],
         lengths,
         gaps,
         original,
         log,
     )
     _concat_track(
-        [Path(str(chapter["project"]["instrumental_audio"])) for chapter in chapters],
+        [Path(str(chapter["project"]["instrumental_audio"])).expanduser() for chapter in chapters],
         lengths,
         gaps,
         instrumental,
@@ -247,10 +278,10 @@ def validate_suite(suite: dict) -> list[str]:
     if not isinstance(chapters, list) or not chapters:
         return ["Tổ khúc chưa có chương nào."]
     for index, entry in enumerate(chapters):
-        label = str(entry.get("label") or entry.get("title") or f"Chương {index + 1}")
         if not isinstance(entry, dict):
             errors.append(f"Chương {index + 1} không hợp lệ.")
             continue
+        label = str(entry.get("label") or entry.get("title") or f"Chương {index + 1}")
         try:
             project, _path = _chapter_project(entry)
         except JobError as error:
@@ -266,18 +297,40 @@ def validate_suite(suite: dict) -> list[str]:
         if not lines:
             errors.append(f"Chương «{label}» chưa căn lời.")
             continue
+        previous_end = None
         for line in lines:
             try:
+                start = float(line.get("start") or 0)
                 end = float(line.get("end") or 0)
             except (TypeError, ValueError):
                 errors.append(f"Chương «{label}» có timing không hợp lệ.")
                 break
+            text = " ".join(str(line.get("text") or "").split())[:60]
+            if start < -0.01 or end <= start:
+                errors.append(f"Chương «{label}» có timing âm/không hợp lệ: {text}")
+                break
             if end > length + 0.35:
-                text = " ".join(str(line.get("text") or "").split())[:60]
                 errors.append(
                     f"Chương «{label}» có câu vượt quá thời lượng ({end:.2f}s > {length:.2f}s): {text}"
                 )
                 break
+            if previous_end is not None and start < previous_end - 0.35:
+                errors.append(f"Chương «{label}» có câu chồng thời gian: {text}")
+                break
+            previous_end = end
+            for word in line.get("words") or []:
+                try:
+                    word_start = float(word.get("start") or 0)
+                    word_end = float(word.get("end") or 0)
+                except (TypeError, ValueError):
+                    errors.append(f"Chương «{label}» có timing từ không hợp lệ: {text}")
+                    break
+                if word_start < -0.01 or word_end <= word_start or word_end > length + 0.35:
+                    errors.append(f"Chương «{label}» có timing từ không hợp lệ: {text}")
+                    break
+            else:
+                continue
+            break
     return errors
 
 
@@ -443,7 +496,6 @@ def compile_suite(
         "cover_line": str(suite.get("cover_line") or ""),
         "lyrics": "",
         "original_audio": str(original),
-        "vocal_audio": str(chapters[0]["project"].get("vocal_audio") or ""),
         "instrumental_audio": str(instrumental),
         "background_images": [str(path) for path in background_images],
         "background_effects": _merge_effects(chapters, suite),
@@ -465,16 +517,15 @@ def compile_suite(
     return prepared
 
 
-def _save_suite_outputs(suite: dict, outputs: dict, background: dict | None) -> Path:
-    path = Path(str(suite.get("path") or "")).expanduser()
-    if not path:
-        raise JobError("Không biết nơi lưu tổ khúc.")
-    payload = dict(suite)
-    payload["status"] = "exported"
-    payload["outputs"] = outputs
+def _save_suite_outputs(suite_path: str | Path, outputs: dict, background: dict | None) -> Path:
+    # Reload the project after the (long) render. The user may have edited
+    # chapter metadata while the job was running; only export state is ours.
+    current, path = load_suite(str(suite_path))
+    current["status"] = "exported"
+    current["outputs"] = outputs
     if background is not None:
-        payload["background_render"] = background
-    project = project_from_fields(payload, lines=None, status="exported")
+        current["background_render"] = background
+    project = project_from_fields(current, lines=None, status="exported")
     project["path"] = str(path)
     return save_project(path, project)
 
@@ -492,6 +543,7 @@ def render_suite_job(
 
     suite, path = load_suite(suite_path)
     suite["path"] = str(path)
+    export_format = normalize_export_format(export_format)
     prepared = compile_suite(
         suite,
         output_dir=Path(output_dir).expanduser() if output_dir else None,
@@ -548,6 +600,6 @@ def render_suite_job(
         "project": str(path),
         "background": str(result.background.path),
     }
-    _save_suite_outputs(suite, outputs, result.background.to_project())
+    _save_suite_outputs(path, outputs, result.background.to_project())
     log("Xong hai video tổ khúc.")
     return outputs
