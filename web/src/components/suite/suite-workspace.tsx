@@ -126,7 +126,12 @@ export function SuiteWorkspace() {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ path: chapter.project }),
           });
-          if (!response.ok) return chapter;
+          if (!response.ok) {
+            if (response.status === 400 || response.status === 404) {
+              return { ...chapter, missing: true, line_count: 0 };
+            }
+            return chapter;
+          }
           const info = (await response.json()) as ChapterInfo;
           return {
             ...chapter,
@@ -142,10 +147,12 @@ export function SuiteWorkspace() {
         }
       }),
     );
+    const byId = new Map(hydrated.map((chapter) => [chapter.id, chapter as ChapterInfo]));
+    const byProject = new Map(hydrated.map((chapter) => [chapter.project, chapter as ChapterInfo]));
     setSuite((current) => ({
       ...current,
-      chapters: current.chapters.map((chapter, index) => {
-        const info = hydrated[index] as ChapterInfo | undefined;
+      chapters: current.chapters.map((chapter) => {
+        const info = byId.get(chapter.id) || byProject.get(chapter.project);
         if (!info) return chapter;
         return {
           ...chapter,
@@ -315,7 +322,7 @@ export function SuiteWorkspace() {
       updateChapter(index, {
         project: info.path || path,
         title: current?.title || info.title,
-        image: current?.image || info.background_images?.[0] || info.cover_image || "",
+        image: info.background_images?.[0] || info.cover_image || current?.image || "",
         line_count: info.line_count,
         status: info.status,
         has_original: info.has_original,
@@ -451,12 +458,12 @@ export function SuiteWorkspace() {
               type="button"
               className={rendering ? btnSecondary : btnPrimary}
               onClick={() => void renderSuite()}
-              disabled={busy !== "" || !totalChapters}
+              disabled={busy !== "" || rendering || !totalChapters}
               aria-busy={rendering}
-              title={rendering ? "Đang xuất — bấm để xuất lại" : undefined}
+              title={rendering ? "Đang xuất" : undefined}
             >
               <IconRefresh className={rendering ? "h-4 w-4 animate-spin" : "h-4 w-4"} />
-              {rendering ? "Đang xuất…" : "Xuất tổ khúc"}
+              {rendering ? "Đang xuất" : "Xuất tổ khúc"}
             </button>
           </>
         }

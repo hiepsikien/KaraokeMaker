@@ -147,6 +147,7 @@ _STUDIO_JOB_PATTERN = re.compile(r"^[0-9a-f]{32}$")
 # several in a row, so cap how many FFmpeg encodes run at once.
 _STUDIO_RENDER_SEMAPHORE = threading.Semaphore(2)
 _suite_renders: set[str] = set()
+_suite_file_lock = threading.RLock()
 
 
 class BrowseRequest(BaseModel):
@@ -1345,7 +1346,11 @@ def save_suite(body: ProjectFieldsRequest):
         project["output_dir"] = str(output)
         target = project_path_for(output, project["title"])
         assert_project_path_available(target, source)
-        saved = save_project(target, project)
+        with _suite_file_lock:
+            with _lock:
+                if str(source.resolve()) in _suite_renders:
+                    raise HTTPException(status_code=409, detail="Tổ khúc đang xuất; không thể lưu lúc này.")
+            saved = save_project(target, project)
         if source.resolve() != saved.resolve() and source.is_file():
             try:
                 source.unlink()
@@ -1412,10 +1417,11 @@ def start_suite_render(body: SuiteRenderRequest):
         raise HTTPException(status_code=403, detail=str(error)) from error
 
     suite_key = str(path.resolve())
-    with _lock:
-        if suite_key in _suite_renders:
-            raise HTTPException(status_code=409, detail="Tổ khúc này đang xuất. Hãy đợi xong.")
-        _suite_renders.add(suite_key)
+    with _suite_file_lock:
+        with _lock:
+            if suite_key in _suite_renders:
+                raise HTTPException(status_code=409, detail="Tổ khúc này đang xuất. Hãy đợi xong.")
+            _suite_renders.add(suite_key)
     job_id = uuid.uuid4().hex
     record = {
         "id": job_id,
@@ -1469,7 +1475,12 @@ def start_suite_render(body: SuiteRenderRequest):
             with _lock:
                 _suite_renders.discard(suite_key)
 
-    threading.Thread(target=worker, daemon=True).start()
+    try:
+        threading.Thread(target=worker, daemon=True).start()
+    except Exception:
+        with _lock:
+            _suite_renders.discard(suite_key)
+        raise
     return {"id": job_id}
 
 

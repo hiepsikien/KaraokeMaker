@@ -16,6 +16,7 @@ import os
 import shutil
 import subprocess
 import uuid
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -24,7 +25,7 @@ from PIL import Image, ImageDraw
 from karaoke.media import MediaError, load_font, probe_duration
 from karaoke.profiles import RenderProfile
 
-CHAPTER_CARD_VERSION = 2
+CHAPTER_CARD_VERSION = 3
 CARD_CODEC = "qtrle"
 
 DEFAULT_CHAPTER_CARD: dict[str, Any] = {
@@ -149,7 +150,8 @@ def band_height(style: dict | None) -> int:
     style = normalize_card_style(style or {})
     if style["rest_position"] != "above_lyrics":
         return 0
-    return max(int(style["subtitle_size"]) + 36, 64)
+    line_height = int(round(float(style["subtitle_size"]) * 1.4)) + 8
+    return max(line_height * 2 + 36, 64)
 
 
 def card_identity(
@@ -204,7 +206,17 @@ def _wrap_text(draw: ImageDraw.ImageDraw, text: str, font, max_width: float) -> 
             lines.append(current)
             current = word
     lines.append(current)
-    return lines
+    broken: list[str] = []
+    for line in lines:
+        remaining = line
+        while draw.textlength(remaining, font=font) > max_width and len(remaining) > 1:
+            split = len(remaining)
+            while split > 1 and draw.textlength(remaining[:split], font=font) > max_width:
+                split -= 1
+            broken.append(remaining[:split] + "-")
+            remaining = remaining[split:]
+        broken.append(remaining)
+    return broken
 
 
 def _fit_wrapped_font(
@@ -305,6 +317,93 @@ def _draw_centered(
         )
 
 
+def subtitle_layout(
+    text: str,
+    style: dict | None,
+    profile: RenderProfile,
+    *,
+    band: int,
+) -> dict:
+    """Return the one shared layout used by cards and persistent subtitles."""
+    style = normalize_card_style(style or {})
+    draw = ImageDraw.Draw(Image.new("RGBA", (1, 1), (0, 0, 0, 0)))
+    font, lines = _fit_wrapped_font(draw, text, int(style["subtitle_size"]), text_max_width(profile))
+    metrics = font.getmetrics()
+    line_height = metrics[0] + metrics[1] + 8
+    block_width = max((draw.textlength(line, font=font) for line in lines), default=0.0)
+    block_height = line_height * len(lines)
+    if style["rest_position"] == "bottom_left":
+        align = "left"
+        left = max(float(profile.safe_left) + 48.0, 48.0)
+        bottom = float(band + profile.strip_rect[3] - 18)
+        top = bottom - block_height
+        center_x = left + block_width / 2
+    else:
+        align = "center"
+        center_x = profile.width / 2
+        bottom = float(band - 28)
+        top = bottom - block_height
+        left = center_x - block_width / 2
+    return {
+        "text": text,
+        "font": font,
+        "lines": lines,
+        "line_height": line_height,
+        "block_width": block_width,
+        "block_height": block_height,
+        "align": align,
+        "left": left,
+        "center_x": center_x,
+        "top": top,
+        "bottom": bottom,
+    }
+
+
+def draw_text_block(
+    draw: ImageDraw.ImageDraw,
+    layout: dict,
+    *,
+    top: float | None = None,
+    fill: tuple[int, int, int, int],
+    shadow: bool,
+    stroke: int,
+    alpha: float = 1.0,
+) -> None:
+    lines = layout.get("lines") or []
+    if not lines:
+        return
+    font = layout["font"]
+    line_height = float(layout["line_height"])
+    first_top = float(layout["top"] if top is None else top)
+    align = layout.get("align") or "center"
+    color = (fill[0], fill[1], fill[2], int(max(0, min(255, fill[3] * alpha))))
+    for index, line in enumerate(lines):
+        box = draw.textbbox((0, 0), line, font=font, stroke_width=stroke)
+        width = box[2] - box[0]
+        if align == "left":
+            x = float(layout["left"])
+        else:
+            x = float(layout["center_x"]) - width / 2
+        y = first_top + index * line_height - box[1]
+        if shadow:
+            draw.text(
+                (x + 2, y + 3),
+                line,
+                font=font,
+                fill=(0, 0, 0, int(160 * alpha)),
+                stroke_width=stroke,
+                stroke_fill=(0, 0, 0, int(160 * alpha)),
+            )
+        draw.text(
+            (x, y),
+            line,
+            font=font,
+            fill=color,
+            stroke_width=stroke,
+            stroke_fill=(0, 0, 0, int(170 * alpha)) if stroke else None,
+        )
+
+
 def render_chapter_card(
     card: dict,
     style: dict | None,
@@ -347,6 +446,8 @@ def render_chapter_card(
     fade_in = min(max(0.0, float(style["fade_in"])), duration)
     collapse_duration = min(max(0.05, float(style["collapse_duration"])), duration)
     collapse_start = max(0.0, duration - collapse_duration)
+    band = band_height(style)
+    subtitle_layout_value = subtitle_layout(subtitle, style, profile, band=band)
     temporary = destination.with_name(
         f".{destination.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp.mov"
     )
@@ -378,6 +479,8 @@ def render_chapter_card(
     )
     assert process.stdin is not None
     assert process.stderr is not None
+    code = -1
+    error = ""
     try:
         for index in range(frames):
             frame_progress = index / max(1, frames - 1)
@@ -389,40 +492,55 @@ def render_chapter_card(
             progress = max(0.0, min(1.0, progress))
             image = Image.new("RGBA", (width, height), (0, 0, 0, 0))
             draw = ImageDraw.Draw(image)
-            # During hold the big chapter title is shown. At the start of the
-            # collapse it becomes the subtitle text and animates to the small
-            # resting style, so the last card frame matches render.py exactly.
-            active_text = title_text if progress <= 0 else subtitle
-            enter_font, enter_lines = _fit_wrapped_font(draw, active_text, enter_size, max_width)
-            rest_font, rest_lines = _fit_wrapped_font(draw, active_text, rest_size, max_width)
-            if style["rest_position"] == "bottom_left":
-                rest_width = draw.textlength(active_text, font=rest_font)
-                rest_x = max(float(profile.safe_left) + 48.0, 48.0) + rest_width / 2
-                rest_y = strip_top + strip_height - int(rest_font.size) / 2 - 18
-            else:
-                rest_x = width / 2
-                rest_y = strip_top - int(rest_font.size) / 2 - 28
-            if progress <= 0:
-                font = enter_font
-                cx, cy = enter_x, enter_y
-            else:
-                size = int(round(enter_font.size + (rest_font.size - enter_font.size) * _ease(progress)))
-                font = load_font(size)
-                cx = enter_x + (rest_x - enter_x) * _ease(progress)
-                cy = enter_y + (rest_y - enter_y) * _ease(progress)
-            fill = _hex_rgba(style["title_color"] if progress <= 0 else style["subtitle_color"])
-            _draw_centered(
-                draw,
-                active_text,
-                center_x=cx,
-                center_y=cy,
-                font=font,
-                fill=fill,
-                shadow=bool(style["shadow"]),
-                stroke=int(style["stroke"]),
-                alpha=alpha,
-                lines=enter_lines if progress <= 0 else rest_lines,
+            title_enter_font, title_enter_lines = _fit_wrapped_font(draw, title_text, enter_size, max_width)
+            title_rest_font, title_rest_lines = _fit_wrapped_font(draw, title_text, rest_size, max_width)
+            title_metrics = title_rest_font.getmetrics()
+            title_line_height = title_metrics[0] + title_metrics[1] + 8
+            title_block_height = title_line_height * len(title_rest_lines)
+            title_block_width = max(
+                (draw.textlength(line, font=title_rest_font) for line in title_rest_lines),
+                default=0.0,
             )
+            if style["rest_position"] == "bottom_left":
+                title_rest_x = max(float(profile.safe_left) + 48.0, 48.0) + title_block_width / 2
+                title_rest_y = strip_top + strip_height - title_block_height / 2 - 18
+            else:
+                title_rest_x = width / 2
+                title_rest_y = strip_top - title_block_height / 2 - 28
+            eased = _ease(progress)
+            if progress <= 0:
+                font = title_enter_font
+                title_lines = title_enter_lines
+                title_x, title_y = enter_x, enter_y
+            else:
+                size = int(round(title_enter_font.size + (title_rest_font.size - title_enter_font.size) * eased))
+                font = load_font(size)
+                title_lines = title_rest_lines
+                title_x = enter_x + (title_rest_x - enter_x) * eased
+                title_y = enter_y + (title_rest_y - enter_y) * eased
+            if progress < 1.0:
+                _draw_centered(
+                    draw,
+                    title_text,
+                    center_x=title_x,
+                    center_y=title_y,
+                    font=font,
+                    fill=_hex_rgba(style["title_color"]),
+                    shadow=bool(style["shadow"]),
+                    stroke=int(style["stroke"]),
+                    alpha=alpha,
+                    lines=title_lines,
+                )
+            else:
+                draw_text_block(
+                    draw,
+                    subtitle_layout_value,
+                    top=subtitle_layout_value["top"] + strip_top - band,
+                    fill=_hex_rgba(style["subtitle_color"]),
+                    shadow=bool(style["shadow"]),
+                    stroke=int(style["stroke"]),
+                    alpha=alpha,
+                )
             process.stdin.write(image.tobytes())
             if index % 48 == 0:
                 log(f"Vẽ title chương {card.get('chapter_id') or ''} {index + 1}/{frames}.")
@@ -430,11 +548,24 @@ def render_chapter_card(
         error = process.stderr.read().decode("utf-8", "replace").strip()
         code = process.wait()
     except BrokenPipeError:
-        error = process.stderr.read().decode("utf-8", "replace").strip()
-        code = process.wait()
+        pass
+    except Exception as exc:
+        error = str(exc)
     finally:
         try:
             process.stdin.close()
+        except Exception:
+            pass
+        if process.poll() is None:
+            process.kill()
+        try:
+            code = process.wait(timeout=5)
+        except Exception:
+            code = -1
+        try:
+            stderr_text = process.stderr.read().decode("utf-8", "replace").strip()
+            if stderr_text:
+                error = stderr_text if not error else error
         except Exception:
             pass
         process.stderr.close()
@@ -470,6 +601,16 @@ def _hex_rgba(value: str, alpha: int = 255) -> tuple[int, int, int, int]:
     return red, green, blue, resolved_alpha
 
 
+@lru_cache(maxsize=128)
+def _cached_subtitle_layout(text: str, style_key: tuple, profile: RenderProfile, band: int) -> dict:
+    return subtitle_layout(text, dict(style_key), profile, band=band)
+
+
+def _subtitle_layout_cached(text: str, style: dict, profile: RenderProfile, band: int) -> dict:
+    key = tuple(sorted((key, str(value)) for key, value in style.items()))
+    return _cached_subtitle_layout(text, key, profile, band)
+
+
 def draw_subtitle(
     canvas: Image.Image,
     chapter: dict,
@@ -484,29 +625,13 @@ def draw_subtitle(
     if not text:
         return
     draw = ImageDraw.Draw(canvas)
-    size = int(style["subtitle_size"])
-    max_width = text_max_width(profile)
-    font, lines = _fit_wrapped_font(draw, text, size, max_width)
-    fill = _hex_rgba(style["subtitle_color"])
-    box = draw.textbbox((0, 0), text, font=font)
-    width = box[2] - box[0]
-    actual_size = int(getattr(font, "size", size))
-    if style["rest_position"] == "bottom_left":
-        center_x = max(float(profile.safe_left) + 48.0, 48.0) + width / 2
-        center_y = float(band + profile.strip_rect[3] - actual_size / 2 - 18)
-    else:
-        center_x = profile.width / 2
-        center_y = float(band - actual_size / 2 - 28)
-    _draw_centered(
+    layout = _subtitle_layout_cached(text, style, profile, band)
+    draw_text_block(
         draw,
-        text,
-        center_x=center_x,
-        center_y=center_y,
-        font=font,
-        fill=fill,
+        layout,
+        fill=_hex_rgba(style["subtitle_color"]),
         shadow=bool(style["shadow"]),
         stroke=int(style["stroke"]),
-        lines=lines,
     )
 
 

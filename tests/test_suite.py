@@ -58,6 +58,23 @@ class ChapterCardTests(unittest.TestCase):
         self.assertEqual(band_height(style), 0)
         self.assertGreaterEqual(band_height({**style, "rest_position": "above_lyrics"}), 64)
 
+    def test_wrapped_subtitle_stays_inside_canvas(self) -> None:
+        from karaoke.chapter_cards import subtitle_layout
+        from karaoke.profiles import get_profile
+
+        profile = get_profile("landscape_1080p")
+        text = "Một tiêu đề chương rất dài cần tự động xuống dòng để không bị cắt ở mép canvas"
+        for rest in ("above_lyrics", "bottom_left"):
+            for size in (34, 80):
+                style = normalize_card_style({"rest_position": rest, "subtitle_size": size})
+                band = band_height(style)
+                layout = subtitle_layout(text, style, profile, band=band)
+                self.assertGreaterEqual(layout["top"], 0)
+                self.assertLessEqual(layout["bottom"], band + profile.strip_rect[3])
+                self.assertGreaterEqual(layout["left"], 0)
+                self.assertLessEqual(layout["left"] + layout["block_width"], profile.width)
+                self.assertLessEqual(len(layout["lines"]), 2)
+
 
 class SuiteCompileTests(unittest.TestCase):
     def test_compiles_timeline_gap_and_audio(self) -> None:
@@ -252,6 +269,15 @@ class SuiteCompileTests(unittest.TestCase):
         loaded, _ = load_suite(str(newer_path))
         self.assertEqual(loaded["title"], "New Title")
         self.assertEqual(loaded["outputs"]["vocal"], "v.mp4")
+
+    def test_visual_cache_versions_are_bumped(self) -> None:
+        from karaoke.background import PICTURE_BUILDER_VERSION
+        from karaoke.chapter_cards import CHAPTER_CARD_VERSION
+        from karaoke.suite import SUITE_SCHEMA_VERSION
+
+        self.assertGreaterEqual(CHAPTER_CARD_VERSION, 3)
+        self.assertGreaterEqual(PICTURE_BUILDER_VERSION, 4)
+        self.assertGreaterEqual(SUITE_SCHEMA_VERSION, 2)
 
     def test_long_title_wraps_to_two_lines(self) -> None:
         from PIL import ImageDraw

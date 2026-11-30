@@ -34,7 +34,7 @@ from karaoke.project import load_project, project_from_fields, save_project
 
 SUITE_KIND = "suite"
 CHAPTER_KIND = "chapter"
-SUITE_SCHEMA_VERSION = 1
+SUITE_SCHEMA_VERSION = 2
 SUITE_MEDIA_DIR = Path(".karaoke-media") / "suite"
 SUITE_CARD_DIR = Path(".karaoke-media") / "chapter-cards"
 
@@ -143,11 +143,10 @@ def _concat_track(
         fade_out_start = max(0.0, length - fade)
         filters.append(
             f"[{index}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
-            f"atrim=0:{length:.6f},"
+            f"atrim=0:{length:.6f},asetpts=PTS-STARTPTS,"
             f"afade=t=in:st=0:d={fade:.6f},"
             f"afade=t=out:st={fade_out_start:.6f}:d={fade:.6f},"
-            f"apad=whole_dur={length + gap:.6f},"
-            f"asetpts=PTS-STARTPTS[a{index}]"
+            f"apad=whole_dur={length + gap:.6f}[a{index}]"
         )
     joined = "".join(f"[a{index}]" for index in range(len(inputs)))
     filters.append(f"{joined}concat=n={len(inputs)}:v=0:a=1[out]")
@@ -174,7 +173,7 @@ def _concat_track(
             raise MediaError(tail[-1] if tail else "Không ghép được audio tổ khúc.")
         expected = sum(lengths) + sum(gaps)
         actual = float(probe_duration(temporary))
-        if abs(actual - expected) > max(0.5, expected * 0.01):
+        if abs(actual - expected) > max(0.1, expected * 0.005):
             raise MediaError(
                 f"Audio ghép không đúng thời lượng ({actual:.2f}s, cần {expected:.2f}s)."
             )
@@ -215,8 +214,8 @@ def _concat_audio(
             cached_manifest = None
     if cached_manifest is not None:
         try:
-            original_ok = abs(float(probe_duration(original)) - expected) <= max(0.5, expected * 0.01)
-            instrumental_ok = abs(float(probe_duration(instrumental)) - expected) <= max(0.5, expected * 0.01)
+            original_ok = abs(float(probe_duration(original)) - expected) <= max(0.1, expected * 0.005)
+            instrumental_ok = abs(float(probe_duration(instrumental)) - expected) <= max(0.1, expected * 0.005)
         except MediaError:
             original_ok = instrumental_ok = False
         if original_ok and instrumental_ok:
