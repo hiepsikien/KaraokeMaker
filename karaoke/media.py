@@ -24,7 +24,7 @@ HEIGHT = 1080
 # Bump when prepare_slide()/fit logic or cover card rendering changes so cached
 # background identity is invalidated.
 IMAGE_PREP_VERSION = 1
-COVER_RENDER_VERSION = 2
+COVER_RENDER_VERSION = 3
 STRIP_HEIGHT = 280
 FONT_PATH = Path("/System/Library/Fonts/Supplemental/Arial Unicode.ttf")
 AUDIO_SUFFIXES = {".wav", ".mp3", ".flac", ".m4a", ".aac", ".ogg"}
@@ -316,7 +316,7 @@ def _card_blocks(
 
 def _compose_card(
     photo: Path,
-    blocks_spec: list[tuple[str, int, tuple[int, int, int, int]]],
+    blocks_spec: list[tuple[str, int, tuple[int, int, int, int], float]],
     destination: Path,
     profile: RenderProfile,
     style: dict,
@@ -329,7 +329,8 @@ def _compose_card(
     shadow = bool(style.get("shadow", True))
     stroke = max(0, int(style.get("stroke") or 0))
     max_width = max(120, min(profile.cover_max_width, int(profile.width * 0.86)))
-    blocks: list[tuple[str, ImageFont.FreeTypeFont, tuple[int, int, int, int], bool]] = []
+    # (text, font, fill, letter_spaced, gap_before_scale)
+    blocks: list[tuple[str, ImageFont.FreeTypeFont, tuple[int, int, int, int], bool, float]] = []
     label_font = load_font(max(14, int(profile.cover_artist_size * 0.45)))
     if label:
         label_text = label.upper()
@@ -346,8 +347,11 @@ def _compose_card(
             label_font,
             _hex_rgba(style.get("accent_color", "#e7b15a")),
             True,
+            1.0,
         ))
-    for text, size, fill in blocks_spec:
+    for spec in blocks_spec:
+        text, size, fill = spec[0], spec[1], spec[2]
+        gap_scale = float(spec[3]) if len(spec) > 3 else 1.0
         if not str(text or "").strip():
             continue
         font_size = size if size and size > 0 else profile.cover_title_size
@@ -362,14 +366,17 @@ def _compose_card(
                 break
             font_size = max(12, int(font_size * 0.9))
             font = load_font(font_size)
-        for line, _font, _fill in _card_blocks(draw, str(text), font, fill, max_width, uppercase):
-            blocks.append((line, font, fill, False))
+        for index, (line, _font, _fill) in enumerate(
+            _card_blocks(draw, str(text), font, fill, max_width, uppercase)
+        ):
+            blocks.append((line, font, fill, False, gap_scale if index == 0 else 1.0))
     if not blocks:
         base.convert("RGB").save(destination, quality=95)
         return
     heights: list[int] = []
     widths: list[int] = []
-    for text, font, _fill, spaced in blocks:
+    tops: list[int] = []
+    for text, font, _fill, spaced, _gap_scale in blocks:
         box = draw.textbbox((0, 0), text, font=font)
         if spaced:
             spacing = max(1, int(font.size * 0.16))
@@ -378,8 +385,10 @@ def _compose_card(
             width = int(box[2] - box[0])
         heights.append(max(1, int(box[3] - box[1])))
         widths.append(max(1, width))
+        tops.append(int(box[1]))
     gap = max(10, int(profile.height * 0.016))
-    total = sum(heights) + gap * (len(blocks) - 1)
+    gaps = [0] + [max(0, int(round(gap * scale))) for _, _, _, _, scale in blocks[1:]]
+    total = sum(heights) + sum(gaps)
     layout = str(style.get("layout") or "center")
     margin = max(48, int(profile.width * 0.06))
     if layout == "bottom_left":
@@ -391,14 +400,19 @@ def _compose_card(
     else:
         x_base = profile.width // 2
         y = (profile.height - total) // 2
-    for (text, font, fill, spaced), height, width in zip(blocks, heights, widths):
+    for index, ((text, font, fill, spaced, _scale), height, width, top) in enumerate(
+        zip(blocks, heights, widths, tops)
+    ):
+        if index:
+            y += gaps[index]
         x = x_base if layout == "bottom_left" else x_base - width // 2
+        draw_y = y - top
         if spaced:
-            _draw_spaced_text(draw, (x, y), text, font, fill, max(1, int(font.size * 0.16)))
+            _draw_spaced_text(draw, (x, draw_y), text, font, fill, max(1, int(font.size * 0.16)))
         else:
             if shadow:
                 draw.text(
-                    (x + 2, y + 3),
+                    (x + 2, draw_y + 3),
                     text,
                     font=font,
                     fill=(0, 0, 0, 160),
@@ -406,14 +420,14 @@ def _compose_card(
                     stroke_fill=(0, 0, 0, 160),
                 )
             draw.text(
-                (x, y),
+                (x, draw_y),
                 text,
                 font=font,
                 fill=fill,
                 stroke_width=stroke,
                 stroke_fill=(0, 0, 0, 170) if stroke else None,
             )
-        y += height + gap
+        y += height
     destination.parent.mkdir(parents=True, exist_ok=True)
     base.convert("RGB").save(destination, quality=95)
 
@@ -432,11 +446,18 @@ def make_cover(
     text_color = _hex_rgba(config["text_color"])
     accent = _hex_rgba(config["accent_color"])
     line_color = _hex_rgba(config["line_color"])
-    blocks = [
-        (title, config.get("title_size") or profile.cover_title_size, text_color),
-        (artist, config.get("artist_size") or profile.cover_artist_size, accent),
-        (cover_line, config.get("line_size") or profile.cover_line_size, line_color),
-    ]
+    title_entry = (title, config.get("title_size") or profile.cover_title_size, text_color, 1.0)
+    artist_entry = (artist, config.get("artist_size") or profile.cover_artist_size, accent, 1.0)
+    line_entry = (cover_line, config.get("line_size") or profile.cover_line_size, line_color, 1.0)
+    if config.get("credit_order") == "title_line_artist":
+        # Title and subtitle read as one block: tighten the gap between them
+        # and open up the space before the artist credit.
+        if str(cover_line or "").strip() and str(artist or "").strip():
+            line_entry = (*line_entry[:3], 0.75)
+            artist_entry = (*artist_entry[:3], 1.35)
+        blocks = [title_entry, line_entry, artist_entry]
+    else:
+        blocks = [title_entry, artist_entry, line_entry]
     label = config.get("label") if config.get("show_label") else ""
     _compose_card(photo, blocks, destination, profile, config, label=str(label or ""))
 
@@ -456,14 +477,14 @@ def make_outro(
     title_color = _hex_rgba("#fff4dc")
     accent = _hex_rgba("#e7b15a")
     line_color = _hex_rgba("#e8e0d2")
-    blocks: list[tuple[str, int, tuple[int, int, int, int]]] = []
+    blocks: list[tuple[str, int, tuple[int, int, int, int], float]] = []
     if config.get("show_title", True):
-        blocks.append((config.get("title") or title, profile.cover_title_size, title_color))
+        blocks.append((config.get("title") or title, profile.cover_title_size, title_color, 1.0))
     if config.get("show_artist", True):
-        blocks.append((artist, profile.cover_artist_size, accent))
-    blocks.append((subtext, profile.cover_artist_size, line_color))
+        blocks.append((artist, profile.cover_artist_size, accent, 1.0))
+    blocks.append((subtext, profile.cover_artist_size, line_color, 1.0))
     if handle:
-        blocks.append((handle, profile.cover_line_size, line_color))
+        blocks.append((handle, profile.cover_line_size, line_color, 1.0))
     card_style = {
         "layout": "center",
         "uppercase": False,

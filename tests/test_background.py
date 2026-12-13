@@ -27,6 +27,7 @@ from karaoke.background import (
     render_videos,
 )
 from karaoke.living import MOTION_CACHE_VERSION, visual_plan_hash
+from karaoke.media import make_cover
 from karaoke.profiles import get_profile
 from karaoke.project import prepared_from_project, project_from_fields, public_project
 
@@ -758,6 +759,65 @@ class BackgroundBuildTests(unittest.TestCase):
             self.assertEqual(loaded["background_render"]["hash"], build.hash)
         finally:
             clear_grants()
+
+
+def _dominant_color_rows(path: Path, channel: int) -> list[int]:
+    """Rows containing pixels clearly dominated by one RGB channel."""
+    with Image.open(path) as source:
+        image = source.convert("RGB")
+        width, height = image.size
+        pixels = image.load()
+        rows: list[int] = []
+        for y in range(height):
+            for x in range(width):
+                values = pixels[x, y]
+                if values[channel] > 120 and all(
+                    values[channel] > values[other] + 60 for other in range(3) if other != channel
+                ):
+                    rows.append(y)
+                    break
+        return rows
+
+
+class CoverCreditOrderTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.folder = tempfile.TemporaryDirectory()
+        self.root = Path(self.folder.name)
+        self.image = make_image(self.root / "cover.png", color=(0, 0, 0))
+        self.profile = small_profile()
+        self.style = {
+            "shadow": False,
+            "bg_darken": 0,
+            "veil": 0,
+            "vignette": 0,
+            "text_color": "#00ff00",
+            "accent_color": "#ff0000",
+            "line_color": "#0000ff",
+        }
+
+    def tearDown(self) -> None:
+        self.folder.cleanup()
+
+    def test_line_comes_before_artist_by_default(self) -> None:
+        destination = self.root / "cover-default.png"
+        make_cover(self.image, "TITLE", "ARTIST", "LINE", destination, profile=self.profile, style=self.style)
+        title_rows = _dominant_color_rows(destination, 1)
+        artist_rows = _dominant_color_rows(destination, 0)
+        line_rows = _dominant_color_rows(destination, 2)
+        self.assertTrue(title_rows and line_rows and artist_rows)
+        self.assertLess(max(title_rows), min(line_rows))
+        self.assertLess(max(line_rows), min(artist_rows))
+
+    def test_legacy_order_keeps_artist_before_line(self) -> None:
+        destination = self.root / "cover-legacy.png"
+        style = dict(self.style, credit_order="title_artist_line")
+        make_cover(self.image, "TITLE", "ARTIST", "LINE", destination, profile=self.profile, style=style)
+        title_rows = _dominant_color_rows(destination, 1)
+        artist_rows = _dominant_color_rows(destination, 0)
+        line_rows = _dominant_color_rows(destination, 2)
+        self.assertTrue(title_rows and line_rows and artist_rows)
+        self.assertLess(max(title_rows), min(artist_rows))
+        self.assertLess(max(artist_rows), min(line_rows))
 
 
 if __name__ == "__main__":

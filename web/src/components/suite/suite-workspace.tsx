@@ -20,7 +20,13 @@ import { PROFILE_OPTIONS, fileName } from "@/lib/format";
 import { readError } from "@/lib/api";
 import { useDirty } from "@/lib/dirty";
 import { trackJob } from "@/lib/jobs";
-import type { ChapterCardSettings, SuiteChapter } from "@/lib/types";
+import {
+  defaultPresentation,
+  mergePresentation,
+  type ChapterCardSettings,
+  type Presentation,
+  type SuiteChapter,
+} from "@/lib/types";
 
 type Suite = {
   title: string;
@@ -33,6 +39,7 @@ type Suite = {
   image_duration: number;
   chapter_gap: number;
   chapter_card: ChapterCardSettings;
+  presentation: Presentation;
   chapters: SuiteChapter[];
   path: string;
   status: string;
@@ -87,6 +94,7 @@ function emptySuite(): Suite {
     image_duration: 8,
     chapter_gap: 0,
     chapter_card: { ...DEFAULT_CARD },
+    presentation: defaultPresentation(),
     chapters: [],
     path: "",
     status: "draft",
@@ -99,6 +107,7 @@ function suiteFromProject(project: Partial<Suite>): Suite {
     ...emptySuite(),
     ...project,
     chapter_card: { ...DEFAULT_CARD, ...(project.chapter_card || {}) },
+    presentation: mergePresentation(project.presentation),
     chapters: Array.isArray(project.chapters) ? project.chapters : [],
   };
 }
@@ -242,6 +251,17 @@ export function SuiteWorkspace() {
     setSuite((current) => ({
       ...current,
       chapter_card: { ...current.chapter_card, [key]: value },
+    }));
+    setDirty(true);
+  }
+
+  function updateCoverOrder(value: string) {
+    setSuite((current) => ({
+      ...current,
+      presentation: {
+        ...current.presentation,
+        cover: { ...current.presentation.cover, credit_order: value },
+      },
     }));
     setDirty(true);
   }
@@ -495,12 +515,26 @@ export function SuiteWorkspace() {
                   onChange={(event) => update("artist", event.target.value)}
                 />
               </Field>
-              <Field label="Cover line" htmlFor="suite-cover-line">
+              <Field label="Dòng chú thích trên bìa" htmlFor="suite-cover-line">
                 <TextInput
                   id="suite-cover-line"
                   value={suite.cover_line}
                   onChange={(event) => update("cover_line", event.target.value)}
                 />
+              </Field>
+              <Field
+                label="Thứ tự dòng trên bìa"
+                htmlFor="suite-credit-order"
+                hint="Mặc định: Tên tổ khúc → Chú thích → Tác giả."
+              >
+                <Select
+                  id="suite-credit-order"
+                  value={suite.presentation.cover.credit_order}
+                  onChange={(event) => updateCoverOrder(event.target.value)}
+                >
+                  <option value="title_line_artist">Tên → Chú thích → Tác giả</option>
+                  <option value="title_artist_line">Tên → Tác giả → Chú thích</option>
+                </Select>
               </Field>
               <PathField
                 label="Ảnh cover chung"

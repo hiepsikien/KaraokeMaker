@@ -229,6 +229,7 @@ export type WaveformPlan = {
 
 export type CoverStyle = {
   layout: string;
+  credit_order: string;
   label: string;
   show_label: boolean;
   title_size: number | null;
@@ -288,6 +289,7 @@ export type Typography = {
 
 export const DEFAULT_COVER: CoverStyle = {
   layout: "center",
+  credit_order: "title_line_artist",
   label: "",
   show_label: false,
   title_size: null,

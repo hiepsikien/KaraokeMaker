@@ -292,6 +292,15 @@ export function PresentationSettings({
               <option value="bottom_center">Dưới giữa</option>
             </Select>
           </Field>
+          <Field label="Thứ tự dòng" hint="Mặc định: Tên bài → Chú thích → Tác giả.">
+            <Select
+              value={cover.credit_order}
+              onChange={(event) => patchCover({ credit_order: event.target.value })}
+            >
+              <option value="title_line_artist">Tên bài → Chú thích → Tác giả</option>
+              <option value="title_artist_line">Tên bài → Tác giả → Chú thích</option>
+            </Select>
+          </Field>
           <Field label="Chữ nhỏ trên tên bài">
             <TextInput
               value={cover.label}
@@ -316,7 +325,7 @@ export function PresentationSettings({
             onChange={(value) => patchCover({ artist_size: value })}
           />
           <OptionalNumberField
-            label="Cỡ dòng phụ"
+            label="Cỡ dòng chú thích"
             value={cover.line_size}
             min={12}
             max={96}
@@ -347,7 +356,7 @@ export function PresentationSettings({
             onChange={(value) => patchCover({ accent_color: value })}
           />
           <ColorField
-            label="Màu dòng phụ"
+            label="Màu dòng chú thích"
             value={cover.line_color}
             onChange={(value) => patchCover({ line_color: value })}
           />

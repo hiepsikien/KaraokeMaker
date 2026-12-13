@@ -20,6 +20,23 @@ class PresentationTests(unittest.TestCase):
         self.assertEqual(data["cover"]["veil"], 70)
         self.assertFalse(normalize_waveform(None)["enabled"])
 
+    def test_cover_credit_order_defaults_to_line_before_artist(self):
+        cover = normalize_presentation(None)["cover"]
+        self.assertEqual(cover["credit_order"], "title_line_artist")
+        legacy = normalize_presentation({"cover": {"credit_order": "title_artist_line"}})["cover"]
+        self.assertEqual(legacy["credit_order"], "title_artist_line")
+        invalid = normalize_presentation({"cover": {"credit_order": "unknown"}})["cover"]
+        self.assertEqual(invalid["credit_order"], "title_line_artist")
+
+    def test_cover_style_accepts_flat_cover_dict(self):
+        from karaoke.presentation import cover_style
+
+        cover = cover_style({"credit_order": "title_artist_line", "text_color": "#ff0000"})
+        self.assertEqual(cover["credit_order"], "title_artist_line")
+        self.assertEqual(cover["text_color"], "#ff0000")
+        full = cover_style({"cover": {"credit_order": "title_artist_line"}})
+        self.assertEqual(full["credit_order"], "title_artist_line")
+
     def test_clamps_and_keeps_zero(self):
         typo = normalize_typography({"row_gap": 0, "lyric_size": 2, "bar_opacity": 999})
         self.assertEqual(typo["row_gap"], 0)
