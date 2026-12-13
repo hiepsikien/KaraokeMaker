@@ -19,6 +19,7 @@ from karaoke.presentation import (
     normalize_waveform,
 )
 from karaoke.profiles import normalize_profile_id
+from karaoke.chapter_cards import normalize_card_style
 
 
 def _normalize_lines(lines: list[dict]) -> list[dict]:
@@ -26,8 +27,9 @@ def _normalize_lines(lines: list[dict]) -> list[dict]:
 
     return normalize_edited_lines(lines)
 
-PROJECT_VERSION = 2
+PROJECT_VERSION = 3
 PROJECT_SUFFIX = ".karaoke.json"
+PROJECT_KINDS = frozenset({"song", "suite", "chapter"})
 STATUSES = frozenset({"draft", "aligned", "exported"})
 
 
@@ -118,9 +120,39 @@ def _effects_list(value: Any) -> list[dict]:
     return effects
 
 
+def _normalize_kind(value: Any) -> str:
+    text = str(value or "").strip().lower()
+    return text if text in PROJECT_KINDS else "song"
+
+
+def _normalize_chapter(value: Any, index: int = 0) -> dict:
+    data = value if isinstance(value, dict) else {}
+    identifier = " ".join(str(data.get("id") or f"ch{index + 1:02d}").split())[:80]
+    return {
+        "id": identifier or f"ch{index + 1:02d}",
+        "label": " ".join(str(data.get("label") or "").split())[:80],
+        "title": " ".join(str(data.get("title") or "").split())[:200],
+        "image": str(data.get("image") or "").strip(),
+        "project": str(data.get("project") or "").strip(),
+    }
+
+
+def _chapters_list(value: Any) -> list[dict]:
+    if not isinstance(value, list):
+        return []
+    chapters = [
+        _normalize_chapter(item, index)
+        for index, item in enumerate(value)
+        if isinstance(item, dict)
+    ]
+    return chapters
+
+
 def empty_project() -> dict:
     return {
         "version": PROJECT_VERSION,
+        "kind": "song",
+        "parent_suite": "",
         "status": "draft",
         "title": "",
         "artist": "",
@@ -141,6 +173,9 @@ def empty_project() -> dict:
         "output_dir": "",
         "cover_duration": 5.0,
         "image_duration": 8.0,
+        "chapter_gap": 0.0,
+        "chapter_card": normalize_card_style({}),
+        "chapters": [],
         "language": "vi",
         "model_name": "small",
         "device": "cpu",
@@ -181,6 +216,8 @@ def restore_from_payload(payload: dict) -> dict:
 
 def project_from_fields(payload: dict, *, lines: list[dict] | None = None, status: str = "draft") -> dict:
     project = empty_project()
+    project["kind"] = _normalize_kind(payload.get("kind"))
+    project["parent_suite"] = str(payload.get("parent_suite") or "").strip()
     project["title"] = _optional_str(payload.get("title"))
     project["artist"] = _optional_str(payload.get("artist"))
     project["cover_line"] = _optional_str(payload.get("cover_line"))
@@ -202,8 +239,12 @@ def project_from_fields(payload: dict, *, lines: list[dict] | None = None, statu
     try:
         project["cover_duration"] = float(payload.get("cover_duration", 5))
         project["image_duration"] = float(payload.get("image_duration", 8))
+        project["chapter_gap"] = float(payload.get("chapter_gap", 0))
     except (TypeError, ValueError) as error:
         raise JobError("Thời lượng phải là số giây.") from error
+    project["chapter_gap"] = max(0.0, min(30.0, project["chapter_gap"]))
+    project["chapter_card"] = normalize_card_style(payload.get("chapter_card"))
+    project["chapters"] = _chapters_list(payload.get("chapters"))
     project["language"] = str(payload.get("language") or "vi").strip() or "vi"
     from karaoke.pipeline import align_options
 
@@ -230,6 +271,8 @@ def project_from_fields(payload: dict, *, lines: list[dict] | None = None, statu
 def public_project(project: dict, path: Path | None = None) -> dict:
     data = {
         "version": int(project.get("version") or PROJECT_VERSION),
+        "kind": _normalize_kind(project.get("kind")),
+        "parent_suite": str(project.get("parent_suite") or "").strip(),
         "status": project.get("status") or "draft",
         "title": project.get("title") or "",
         "artist": project.get("artist") or "",
@@ -254,6 +297,9 @@ def public_project(project: dict, path: Path | None = None) -> dict:
         "output_dir": project.get("output_dir") or "",
         "cover_duration": float(project.get("cover_duration") or 0),
         "image_duration": float(project.get("image_duration") or 8),
+        "chapter_gap": float(project.get("chapter_gap") or 0),
+        "chapter_card": normalize_card_style(project.get("chapter_card")),
+        "chapters": _chapters_list(project.get("chapters")),
         "language": project.get("language") or "vi",
         "model_name": project.get("model_name") or "small",
         "device": project.get("device") or "cpu",
@@ -351,8 +397,12 @@ def load_project(path: Path) -> tuple[dict, Path]:
 
 
 def recent_projects(paths: list[Path], limit: int = 12) -> list[dict]:
-    """Return compact dashboard cards for existing project files, newest first."""
-    entries: list[tuple[float, dict]] = []
+    """Return compact dashboard cards for existing project files, newest first.
+
+    Chapter projects referenced by a suite are hidden from the dashboard; the
+    suite card is the entry point and chapters are edited from inside it.
+    """
+    loaded: list[tuple[float, Path, Path, dict]] = []
     seen: set[tuple[int, int]] = set()
     for raw in paths or []:
         try:
@@ -376,6 +426,24 @@ def recent_projects(paths: list[Path], limit: int = 12) -> list[dict]:
             continue
         if not isinstance(data, dict):
             continue
+        loaded.append((info.st_mtime, resolved, path, data))
+
+    suite_chapters: set[str] = set()
+    for _mtime, _resolved, _path, data in loaded:
+        if _normalize_kind(data.get("kind")) != "suite":
+            continue
+        for chapter in data.get("chapters") or []:
+            if not isinstance(chapter, dict):
+                continue
+            project_text = str(chapter.get("project") or "").strip()
+            if project_text:
+                suite_chapters.add(_path_key(Path(project_text)))
+
+    entries: list[tuple[float, dict]] = []
+    for mtime, resolved, path, data in loaded:
+        kind = _normalize_kind(data.get("kind"))
+        if kind == "chapter" or _path_key(resolved) in suite_chapters:
+            continue
         title = str(data.get("title") or "").strip()
         if not title:
             stem = path.stem
@@ -386,21 +454,20 @@ def recent_projects(paths: list[Path], limit: int = 12) -> list[dict]:
             else:
                 title = stem
         raw_status = str(data.get("status") or "").strip()
+        chapters = _chapters_list(data.get("chapters"))
         entries.append(
             (
-                info.st_mtime,
+                mtime,
                 {
                     "path": str(resolved),
                     "title": title,
                     "artist": str(data.get("artist") or "").strip(),
+                    "kind": kind,
                     "status": raw_status if raw_status in STATUSES else "draft",
-                    "updated": datetime.fromtimestamp(
-                        info.st_mtime, tz=timezone.utc
-                    ).isoformat(),
-                    "output_profile": normalize_profile_id(
-                        data.get("output_profile")
-                    ),
+                    "updated": datetime.fromtimestamp(mtime, tz=timezone.utc).isoformat(),
+                    "output_profile": normalize_profile_id(data.get("output_profile")),
                     "cover_image": str(data.get("cover_image") or "").strip(),
+                    "chapter_count": len(chapters) if kind == "suite" else 0,
                 },
             )
         )
@@ -434,6 +501,8 @@ def prepared_from_project(project: dict) -> dict:
     return {
         "title": project.get("title") or "",
         "artist": project.get("artist") or "",
+        "kind": _normalize_kind(project.get("kind")),
+        "parent_suite": str(project.get("parent_suite") or "").strip(),
         "cover_line": project.get("cover_line") or "",
         "lyrics": lyrics,
         "original_audio": str(project.get("original_audio") or "").strip(),
@@ -455,6 +524,9 @@ def prepared_from_project(project: dict) -> dict:
         "output_dir": str(project.get("output_dir") or "").strip(),
         "cover_duration": float(project.get("cover_duration") or 0),
         "image_duration": float(project.get("image_duration") or 8),
+        "chapter_gap": float(project.get("chapter_gap") or 0),
+        "chapter_card": normalize_card_style(project.get("chapter_card")),
+        "chapters": _chapters_list(project.get("chapters")),
         "language": project.get("language") or "vi",
         "model_name": project.get("model_name") or "small",
         "device": project.get("device") or "cpu",

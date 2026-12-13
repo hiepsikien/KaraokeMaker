@@ -7,7 +7,7 @@ import re
 from datetime import datetime, timezone
 from pathlib import Path
 
-from karaoke.access import AccessError, ensure_allowed, grant, grant_project_paths
+from karaoke.access import AccessError, ensure_allowed, grant, grant_project_paths, grant_suite_paths
 from karaoke.align import AlignError, WhisperFailed, align_lyrics
 from karaoke.approach_b import align_with_gemini_lines
 from karaoke.errors import JobError
@@ -359,6 +359,8 @@ def open_project_file(path_text: str) -> tuple[dict, list[dict], dict]:
     grant(source_path.parent)
     # Opening a project file is an explicit user choice — trust its stored media paths.
     grant_project_paths(project)
+    if str(project.get("kind") or "") == "suite":
+        grant_suite_paths(project)
 
     # Legacy timing.json list → write a real project file beside it on first open.
     from karaoke.project import is_project_path

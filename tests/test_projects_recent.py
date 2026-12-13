@@ -94,7 +94,18 @@ class RecentProjectsTests(unittest.TestCase):
             datetime.fromisoformat(item["updated"]).timestamp(), 1234
         )
         self.assertEqual(
-            set(item), {"path", "title", "artist", "status", "updated", "output_profile", "cover_image"}
+            set(item),
+            {
+                "path",
+                "title",
+                "artist",
+                "kind",
+                "status",
+                "updated",
+                "output_profile",
+                "cover_image",
+                "chapter_count",
+            },
         )
 
     def test_falls_back_for_unknown_status_and_profile(self):

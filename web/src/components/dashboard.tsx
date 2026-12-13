@@ -17,6 +17,8 @@ type RecentProject = {
   status: string;
   updated: string;
   output_profile?: string;
+  kind?: "song" | "suite" | "chapter";
+  chapter_count?: number;
 };
 
 const STATUS: Record<string, { label: string; tone: "muted" | "gold" | "success" | "info" }> = {
@@ -88,6 +90,10 @@ export function Dashboard() {
               <IconFolder />
               {busy ? "Đang mở…" : "Mở file dự án"}
             </button>
+            <button type="button" className={btnSecondary} onClick={() => void navigate("/suite?new=1")}>
+              <IconSparkles />
+              Tạo tổ khúc
+            </button>
             <button type="button" className={btnPrimary} onClick={() => void navigate("/project?new=1")}>
               <IconPlus />
               Tạo dự án mới
@@ -130,11 +136,16 @@ export function Dashboard() {
               {projects.map((project) => {
                 const status = STATUS[project.status] || STATUS.draft;
                 const profile = profileMeta(project.output_profile);
+                const isSuite = project.kind === "suite";
                 return (
                   <li key={project.path}>
                     <button
                       type="button"
-                      onClick={() => void navigate(`/project?project=${encodeURIComponent(project.path)}`)}
+                      onClick={() =>
+                        void navigate(
+                          `${isSuite ? "/suite" : "/project"}?project=${encodeURIComponent(project.path)}`,
+                        )
+                      }
                       className="group flex h-full w-full flex-col gap-2 rounded-2xl border border-[var(--line)] bg-[var(--panel)] p-4 text-left transition hover:border-[var(--gold)] hover:bg-black/20"
                     >
                       <div className="flex items-start justify-between gap-2">
@@ -150,7 +161,9 @@ export function Dashboard() {
                       </div>
                       <div className="mt-auto flex items-center justify-between gap-2 text-[11px] text-[var(--muted)]">
                         <span className="truncate">
-                          {profile.label} · {formatRelative(project.updated)}
+                          {isSuite ? `Tổ khúc · ${project.chapter_count || 0} chương` : profile.label}
+                          {" · "}
+                          {formatRelative(project.updated)}
                         </span>
                         <span className="inline-flex items-center gap-1 text-[var(--gold)] opacity-0 transition group-hover:opacity-100">
                           <IconPlay className="h-3 w-3" /> Mở
