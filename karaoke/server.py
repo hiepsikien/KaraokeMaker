@@ -72,6 +72,7 @@ from karaoke.pipeline import (
 )
 from karaoke.profiles import get_profile, normalize_profile_id
 from karaoke.project import (
+    _same_path,
     assert_project_path_available,
     load_project,
     project_from_fields,
@@ -1280,7 +1281,7 @@ def create_project(body: ProjectFieldsRequest):
         saved = save_project(target, project)
         if previous is not None:
             try:
-                if previous.resolve() != saved.resolve() and previous.is_file():
+                if not _same_path(previous, saved) and previous.is_file():
                     previous.unlink()
             except OSError:
                 pass
@@ -1351,7 +1352,7 @@ def save_suite(body: ProjectFieldsRequest):
                 if str(source.resolve()) in _suite_renders:
                     raise HTTPException(status_code=409, detail="Tổ khúc đang xuất; không thể lưu lúc này.")
             saved = save_project(target, project)
-        if source.resolve() != saved.resolve() and source.is_file():
+        if not _same_path(source, saved) and source.is_file():
             try:
                 source.unlink()
             except OSError:
@@ -2262,7 +2263,7 @@ def _save_project_fields(payload: dict) -> tuple[dict, Path]:
     saved = save_project(target, project)
     if previous is not None:
         try:
-            if previous.resolve() != saved.resolve() and previous.is_file():
+            if not _same_path(previous, saved) and previous.is_file():
                 previous.unlink()
         except OSError:
             pass

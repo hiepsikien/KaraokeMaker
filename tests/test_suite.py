@@ -5,6 +5,7 @@ import tempfile
 import unittest
 import wave
 from pathlib import Path
+from unittest import mock
 
 from PIL import Image
 
@@ -294,6 +295,39 @@ class SuiteCompileTests(unittest.TestCase):
             text_max_width(profile),
         )
         self.assertLessEqual(len(lines), 2)
+
+    def test_suite_save_keeps_project_when_target_is_a_case_alias(self) -> None:
+        from karaoke import server
+
+        base = Path(tempfile.mkdtemp(prefix="suite-alias-"))
+        self.addCleanup(shutil.rmtree, base, ignore_errors=True)
+        source = base / "Suite.karaoke.json"
+        target = base / "suite.karaoke.json"
+        source.write_text("{}", encoding="utf-8")
+        if not target.is_file():
+            self.skipTest("requires a case-insensitive filesystem")
+        existing = {
+            "kind": "suite",
+            "title": "Suite",
+            "artist": "Test",
+            "output_dir": str(base),
+            "chapters": [],
+        }
+        body = server.ProjectFieldsRequest(project_path=str(source))
+        with (
+            mock.patch.object(server, "load_suite", return_value=(existing, source)),
+            mock.patch.object(server, "project_from_fields", return_value=dict(existing)),
+            mock.patch.object(server, "project_path_for", return_value=target),
+            mock.patch.object(server, "assert_project_path_available"),
+            mock.patch.object(server, "save_project", return_value=target),
+            mock.patch.object(server, "ensure_allowed", side_effect=lambda path: path),
+            mock.patch.object(server, "grant"),
+            mock.patch.object(server, "_remember_project"),
+            mock.patch.object(server, "grant_suite_paths"),
+        ):
+            server.save_suite(body)
+        self.assertTrue(source.is_file())
+        self.assertTrue(target.is_file())
 
     def test_recent_hides_referenced_chapter(self) -> None:
         base = Path(tempfile.mkdtemp(prefix="suite-recent-"))
