@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import shutil
 import tempfile
 import unittest
@@ -296,16 +297,15 @@ class SuiteCompileTests(unittest.TestCase):
         )
         self.assertLessEqual(len(lines), 2)
 
-    def test_suite_save_keeps_project_when_target_is_a_case_alias(self) -> None:
+    def test_suite_save_keeps_project_when_target_is_a_hardlink_alias(self) -> None:
         from karaoke import server
 
         base = Path(tempfile.mkdtemp(prefix="suite-alias-"))
         self.addCleanup(shutil.rmtree, base, ignore_errors=True)
-        source = base / "Suite.karaoke.json"
-        target = base / "suite.karaoke.json"
-        source.write_text("{}", encoding="utf-8")
-        if not target.is_file():
-            self.skipTest("requires a case-insensitive filesystem")
+        target = base / "Suite.karaoke.json"
+        target.write_text("{}", encoding="utf-8")
+        source = base / "Suite alias.karaoke.json"
+        os.link(target, source)
         existing = {
             "kind": "suite",
             "title": "Suite",
@@ -328,6 +328,32 @@ class SuiteCompileTests(unittest.TestCase):
             server.save_suite(body)
         self.assertTrue(source.is_file())
         self.assertTrue(target.is_file())
+
+    def test_drop_replaced_project_keeps_same_file_alias(self) -> None:
+        from karaoke import server
+
+        base = Path(tempfile.mkdtemp(prefix="suite-drop-"))
+        self.addCleanup(shutil.rmtree, base, ignore_errors=True)
+        target = base / "Suite.karaoke.json"
+        target.write_text("{}", encoding="utf-8")
+        alias = base / "Suite alias.karaoke.json"
+        os.link(target, alias)
+        server._drop_replaced_project(alias, target)
+        self.assertTrue(target.is_file())
+        self.assertTrue(alias.is_file())
+
+    def test_drop_replaced_project_removes_old_file(self) -> None:
+        from karaoke import server
+
+        base = Path(tempfile.mkdtemp(prefix="suite-drop-"))
+        self.addCleanup(shutil.rmtree, base, ignore_errors=True)
+        old = base / "Old.karaoke.json"
+        new = base / "New.karaoke.json"
+        old.write_text("{}", encoding="utf-8")
+        new.write_text("{}", encoding="utf-8")
+        server._drop_replaced_project(old, new)
+        self.assertFalse(old.exists())
+        self.assertTrue(new.is_file())
 
     def test_recent_hides_referenced_chapter(self) -> None:
         base = Path(tempfile.mkdtemp(prefix="suite-recent-"))
