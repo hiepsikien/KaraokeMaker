@@ -169,7 +169,7 @@ export function ProjectSetup({
                 onChange={(event) => setFields((current) => ({ ...current, artist: event.target.value }))}
               />
             </Field>
-            <Field label="Dòng phụ trên bìa" htmlFor="project-cover-line">
+            <Field label="Dòng chú thích trên bìa" htmlFor="project-cover-line">
               <TextInput
                 id="project-cover-line"
                 value={fields.cover_line}

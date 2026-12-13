@@ -17,6 +17,10 @@ PROJECT_PRESENTATION_VERSION = 1
 
 DEFAULT_COVER: dict[str, Any] = {
     "layout": "center",
+    # Applies to every project, including files saved before this field
+    # existed: the subtitle (cover_line) is intended to sit under the title,
+    # with the artist credit as a separate line below it.
+    "credit_order": "title_line_artist",
     "label": "",
     "show_label": False,
     "title_size": None,
@@ -180,6 +184,11 @@ def normalize_cover(payload: Any) -> dict[str, Any]:
     data = _merge_known(DEFAULT_COVER, payload)
     return {
         "layout": _choice(data["layout"], ("center", "bottom_left", "bottom_center"), "center"),
+        "credit_order": _choice(
+            data.get("credit_order"),
+            ("title_line_artist", "title_artist_line"),
+            "title_line_artist",
+        ),
         "label": " ".join(str(data.get("label") or "").split())[:40],
         "show_label": _bool(data.get("show_label"), False),
         "title_size": _optional_size(data.get("title_size"), 12, 240),
@@ -429,11 +438,19 @@ def presentation_hash(presentation: Any, typography: Any = None) -> str:
 
 
 def cover_style(presentation: Any) -> dict[str, Any]:
-    return normalize_presentation(presentation)["cover"]
+    """Normalize a full presentation or a flat, already-extracted cover dict."""
+    data = presentation if isinstance(presentation, dict) else {}
+    if isinstance(data.get("cover"), dict):
+        data = data["cover"]
+    return normalize_cover(data)
 
 
 def outro_style(presentation: Any) -> dict[str, Any]:
-    return normalize_presentation(presentation)["outro"]
+    """Normalize a full presentation or a flat, already-extracted outro dict."""
+    data = presentation if isinstance(presentation, dict) else {}
+    if isinstance(data.get("outro"), dict):
+        data = data["outro"]
+    return normalize_outro(data)
 
 
 def interlude_ranges(

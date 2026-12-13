@@ -72,6 +72,8 @@ from karaoke.pipeline import (
 )
 from karaoke.profiles import get_profile, normalize_profile_id
 from karaoke.project import (
+    _path_key,
+    _same_path,
     assert_project_path_available,
     load_project,
     project_from_fields,
@@ -878,6 +880,22 @@ def _remember_project(path: Path) -> None:
         pass
 
 
+def _drop_replaced_project(previous: Path | None, saved: Path) -> None:
+    """Remove an old project file after a rename, unless it is the same file.
+
+    macOS may spell an existing path with a different case or Unicode
+    normalization. Comparing resolved strings would treat that alias as a
+    different file, then unlink the file we just wrote through it.
+    """
+    if previous is None:
+        return
+    try:
+        if not _same_path(previous, saved) and previous.is_file():
+            previous.unlink()
+    except OSError:
+        pass
+
+
 def _referenced_asset_ids() -> set[str] | None:
     """Collect asset ids referenced by open jobs and project files.
 
@@ -1278,12 +1296,7 @@ def create_project(body: ProjectFieldsRequest):
         previous = Path(payload["project_path"]).expanduser() if payload.get("project_path") else None
         assert_project_path_available(target, previous)
         saved = save_project(target, project)
-        if previous is not None:
-            try:
-                if previous.resolve() != saved.resolve() and previous.is_file():
-                    previous.unlink()
-            except OSError:
-                pass
+        _drop_replaced_project(previous, saved)
     except JobError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     except AccessError as error:
@@ -1327,7 +1340,7 @@ def save_suite(body: ProjectFieldsRequest):
     try:
         existing, source = load_suite(path_text)
         with _lock:
-            if str(source.resolve()) in _suite_renders:
+            if _path_key(source) in _suite_renders:
                 raise HTTPException(status_code=409, detail="Tổ khúc đang xuất; không thể lưu lúc này.")
         payload = dict(existing)
         for key in body.model_fields_set:
@@ -1348,14 +1361,10 @@ def save_suite(body: ProjectFieldsRequest):
         assert_project_path_available(target, source)
         with _suite_file_lock:
             with _lock:
-                if str(source.resolve()) in _suite_renders:
+                if _path_key(source) in _suite_renders:
                     raise HTTPException(status_code=409, detail="Tổ khúc đang xuất; không thể lưu lúc này.")
             saved = save_project(target, project)
-        if source.resolve() != saved.resolve() and source.is_file():
-            try:
-                source.unlink()
-            except OSError:
-                pass
+        _drop_replaced_project(source, saved)
         grant_suite_paths(project)
         _remember_project(saved)
     except JobError as error:
@@ -1416,7 +1425,7 @@ def start_suite_render(body: SuiteRenderRequest):
     except AccessError as error:
         raise HTTPException(status_code=403, detail=str(error)) from error
 
-    suite_key = str(path.resolve())
+    suite_key = _path_key(path)
     with _suite_file_lock:
         with _lock:
             if suite_key in _suite_renders:
@@ -2260,12 +2269,7 @@ def _save_project_fields(payload: dict) -> tuple[dict, Path]:
     previous = Path(previous_text).expanduser() if previous_text else None
     assert_project_path_available(target, previous)
     saved = save_project(target, project)
-    if previous is not None:
-        try:
-            if previous.resolve() != saved.resolve() and previous.is_file():
-                previous.unlink()
-        except OSError:
-            pass
+    _drop_replaced_project(previous, saved)
     project["path"] = str(saved)
     return project, saved
 
