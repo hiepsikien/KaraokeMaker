@@ -37,6 +37,15 @@ class PresentationTests(unittest.TestCase):
         full = cover_style({"cover": {"credit_order": "title_artist_line"}})
         self.assertEqual(full["credit_order"], "title_artist_line")
 
+    def test_outro_style_accepts_flat_outro_dict(self):
+        from karaoke.presentation import outro_style
+
+        outro = outro_style({"subtext": "Cảm ơn", "show_artist": False})
+        self.assertEqual(outro["subtext"], "Cảm ơn")
+        self.assertFalse(outro["show_artist"])
+        full = outro_style({"outro": {"subtext": "Tạm biệt"}})
+        self.assertEqual(full["subtext"], "Tạm biệt")
+
     def test_clamps_and_keeps_zero(self):
         typo = normalize_typography({"row_gap": 0, "lyric_size": 2, "bar_opacity": 999})
         self.assertEqual(typo["row_gap"], 0)

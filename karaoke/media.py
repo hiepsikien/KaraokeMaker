@@ -349,9 +349,7 @@ def _compose_card(
             True,
             1.0,
         ))
-    for spec in blocks_spec:
-        text, size, fill = spec[0], spec[1], spec[2]
-        gap_scale = float(spec[3]) if len(spec) > 3 else 1.0
+    for text, size, fill, gap_scale in blocks_spec:
         if not str(text or "").strip():
             continue
         font_size = size if size and size > 0 else profile.cover_title_size

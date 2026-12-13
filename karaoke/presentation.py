@@ -17,6 +17,9 @@ PROJECT_PRESENTATION_VERSION = 1
 
 DEFAULT_COVER: dict[str, Any] = {
     "layout": "center",
+    # Applies to every project, including files saved before this field
+    # existed: the subtitle (cover_line) is intended to sit under the title,
+    # with the artist credit as a separate line below it.
     "credit_order": "title_line_artist",
     "label": "",
     "show_label": False,

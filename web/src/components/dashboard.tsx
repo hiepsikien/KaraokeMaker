@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import { PageHeader } from "@/components/ui/page-header";
 import { Badge, btnPrimary, btnSecondary, EmptyState, Panel, Spinner } from "@/components/ui/primitives";
@@ -35,26 +35,37 @@ export function Dashboard() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
-    let cancelled = false;
-    fetch("/api/projects/recent?limit=8", { cache: "no-store" })
-      .then(async (response) => {
-        if (!response.ok) throw new Error(await readError(response));
-        const data = (await response.json()) as { projects?: RecentProject[] };
-        if (!cancelled) setProjects(Array.isArray(data.projects) ? data.projects : []);
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setError("Không tải được dự án gần đây. Kiểm tra server Python rồi thử lại.");
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
+  const loadProjects = useCallback(async () => {
+    try {
+      const response = await fetch("/api/projects/recent?limit=8", { cache: "no-store" });
+      if (!response.ok) throw new Error(await readError(response));
+      const data = (await response.json()) as { projects?: RecentProject[] };
+      setProjects(Array.isArray(data.projects) ? data.projects : []);
+      setError("");
+    } catch {
+      setError("Không tải được dự án gần đây. Kiểm tra server Python rồi thử lại.");
+    } finally {
+      setLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    void loadProjects();
+  }, [loadProjects]);
+
+  // Coming back from the suite/project editor can restore this page from the
+  // router cache; refresh when the window regains focus so new saves appear.
+  useEffect(() => {
+    function refresh() {
+      if (document.visibilityState === "visible") void loadProjects();
+    }
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [loadProjects]);
 
   async function openFile() {
     setBusy(true);

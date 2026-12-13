@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { Field, Select, TextInput } from "@/components/ui/field";
 import { SectionTitle } from "@/components/ui/primitives";
-import type { Presentation, Typography } from "@/lib/types";
+import type { CoverStyle, Presentation, Typography } from "@/lib/types";
 
 function ColorField({
   label,
@@ -295,7 +295,9 @@ export function PresentationSettings({
           <Field label="Thứ tự dòng" hint="Mặc định: Tên bài → Chú thích → Tác giả.">
             <Select
               value={cover.credit_order}
-              onChange={(event) => patchCover({ credit_order: event.target.value })}
+              onChange={(event) =>
+                patchCover({ credit_order: event.target.value as CoverStyle["credit_order"] })
+              }
             >
               <option value="title_line_artist">Tên bài → Chú thích → Tác giả</option>
               <option value="title_artist_line">Tên bài → Tác giả → Chú thích</option>

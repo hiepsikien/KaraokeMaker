@@ -807,6 +807,9 @@ class CoverCreditOrderTests(unittest.TestCase):
         self.assertTrue(title_rows and line_rows and artist_rows)
         self.assertLess(max(title_rows), min(line_rows))
         self.assertLess(max(line_rows), min(artist_rows))
+        title_line_gap = min(line_rows) - max(title_rows)
+        line_artist_gap = min(artist_rows) - max(line_rows)
+        self.assertGreater(line_artist_gap, title_line_gap)
 
     def test_legacy_order_keeps_artist_before_line(self) -> None:
         destination = self.root / "cover-legacy.png"
@@ -818,6 +821,32 @@ class CoverCreditOrderTests(unittest.TestCase):
         self.assertTrue(title_rows and line_rows and artist_rows)
         self.assertLess(max(title_rows), min(artist_rows))
         self.assertLess(max(artist_rows), min(line_rows))
+
+    def test_bottom_layouts_keep_text_inside_and_separate(self) -> None:
+        profile = replace(
+            self.profile,
+            width=640,
+            height=360,
+            cover_title_size=40,
+            cover_artist_size=20,
+            cover_line_size=14,
+            cover_max_width=560,
+        )
+        image = make_image(self.root / "wide-cover.png", color=(0, 0, 0), size=(640, 360))
+        for layout in ("bottom_left", "bottom_center"):
+            destination = self.root / f"cover-{layout}.png"
+            style = dict(self.style, layout=layout)
+            make_cover(image, "TITLE", "ARTIST", "LINE", destination, profile=profile, style=style)
+            title_rows = _dominant_color_rows(destination, 1)
+            artist_rows = _dominant_color_rows(destination, 0)
+            line_rows = _dominant_color_rows(destination, 2)
+            self.assertTrue(title_rows and line_rows and artist_rows)
+            for rows in (title_rows, line_rows, artist_rows):
+                self.assertGreaterEqual(min(rows), 0)
+                self.assertLess(max(rows), profile.height)
+            self.assertLess(max(title_rows), min(line_rows))
+            self.assertLess(max(line_rows), min(artist_rows))
+            self.assertGreater(min(title_rows), profile.height // 2)
 
 
 if __name__ == "__main__":

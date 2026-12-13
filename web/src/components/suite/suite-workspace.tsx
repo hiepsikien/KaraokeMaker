@@ -24,6 +24,7 @@ import {
   defaultPresentation,
   mergePresentation,
   type ChapterCardSettings,
+  type CoverCreditOrder,
   type Presentation,
   type SuiteChapter,
 } from "@/lib/types";
@@ -255,7 +256,7 @@ export function SuiteWorkspace() {
     setDirty(true);
   }
 
-  function updateCoverOrder(value: string) {
+  function updateCoverOrder(value: CoverCreditOrder) {
     setSuite((current) => ({
       ...current,
       presentation: {
@@ -530,7 +531,7 @@ export function SuiteWorkspace() {
                 <Select
                   id="suite-credit-order"
                   value={suite.presentation.cover.credit_order}
-                  onChange={(event) => updateCoverOrder(event.target.value)}
+                  onChange={(event) => updateCoverOrder(event.target.value as CoverCreditOrder)}
                 >
                   <option value="title_line_artist">Tên → Chú thích → Tác giả</option>
                   <option value="title_artist_line">Tên → Tác giả → Chú thích</option>
