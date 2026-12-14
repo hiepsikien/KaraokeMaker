@@ -19,6 +19,7 @@ from karaoke.chapter_cards import (
     render_chapter_card,
     subtitle_text,
 )
+from karaoke.errors import JobError
 from karaoke.media import probe_duration
 from karaoke.project import project_from_fields, recent_projects, save_project
 from karaoke.suite import _save_suite_outputs, compile_suite, load_suite
@@ -160,6 +161,80 @@ class SuiteCompileTests(unittest.TestCase):
         self.assertAlmostEqual(probe_duration(Path(prepared["original_audio"])), 4.5, places=2)
         self.assertEqual(prepared["lines"][0]["chapter_id"], "ch01")
         self.assertTrue(prepared["lines"][0]["chapter_start"])
+
+    def test_compiles_instrumental_only_suite(self) -> None:
+        base = Path(tempfile.mkdtemp(prefix="suite-instrumental-"))
+        self.addCleanup(shutil.rmtree, base, ignore_errors=True)
+        grant(base)
+        chapters = []
+        for index in (1, 2, 3):
+            audio = base / f"mov{index}.wav"
+            image = base / f"mov{index}.png"
+            _wav(audio, seconds=3.0)
+            _image(image, (20 * index, 30, 40))
+            chapters.append(
+                {
+                    "id": f"ch0{index}",
+                    "label": f"Chương {index}",
+                    "title": f"Movement {index}",
+                    "image": str(image),
+                    "audio": str(audio),
+                }
+            )
+        suite = project_from_fields(
+            {
+                "kind": "suite",
+                "instrumental_only": True,
+                "title": "Violin Concerto",
+                "artist": "Violin: A · Orchestra: B",
+                "cover_line": "Nhạc sĩ: C",
+                "cover_image": str(base / "mov1.png"),
+                "output_dir": str(base),
+                "output_profile": "landscape_1080p",
+                "cover_duration": 1.0,
+                "chapter_gap": 0.0,
+                "chapter_card": {
+                    "collapse_trigger": "time",
+                    "collapse_after": 2.5,
+                },
+                "chapters": chapters,
+            },
+            status="draft",
+        )
+        suite_path = base / "Violin Concerto.karaoke.json"
+        save_project(suite_path, suite)
+        loaded, _path = load_suite(str(suite_path))
+        prepared = compile_suite(loaded, output_dir=base, log=lambda _message: None)
+
+        self.assertTrue(prepared["instrumental_only"])
+        self.assertEqual(prepared["lines"], [])
+        self.assertEqual(len(prepared["chapters"]), 3)
+        self.assertAlmostEqual(prepared["chapters"][0]["start"], 0.0)
+        self.assertAlmostEqual(prepared["chapters"][1]["start"], 3.0)
+        self.assertAlmostEqual(prepared["chapters"][2]["start"], 6.0)
+        self.assertAlmostEqual(prepared["chapters"][0]["subtitle_start"], 2.5)
+        self.assertAlmostEqual(probe_duration(Path(prepared["original_audio"])), 9.0, places=2)
+        self.assertEqual(prepared["original_audio"], prepared["instrumental_audio"])
+        self.assertEqual(len(prepared["chapter_cards"]), 3)
+        self.assertEqual(
+            [round(float(item["start"]), 3) for item in prepared["background_timeline"]],
+            [0.0, 3.0, 6.0],
+        )
+
+    def test_instrumental_only_requires_audio_and_image(self) -> None:
+        suite = project_from_fields(
+            {
+                "kind": "suite",
+                "instrumental_only": True,
+                "title": "Thiếu media",
+                "output_dir": str(Path(tempfile.mkdtemp(prefix="suite-missing-"))),
+                "chapters": [{"id": "ch01", "label": "Chương 1", "title": "Một"}],
+            },
+            status="draft",
+        )
+        with self.assertRaises(JobError) as caught:
+            compile_suite(suite, log=lambda _message: None)
+        self.assertIn("thiếu file audio", str(caught.exception))
 
     def test_truncated_merged_audio_rebuilds(self) -> None:
         base = Path(tempfile.mkdtemp(prefix="suite-rebuild-"))

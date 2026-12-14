@@ -423,6 +423,7 @@ class RenderResult:
     vocal: Path
     instrumental: Path
     background: BackgroundBuild
+    single: Path | None = None
 
     def __iter__(self):
         # Keep old tuple unpacking working for compatibility.
@@ -1842,7 +1843,7 @@ def render_picture(
         progress=progress,
     )
     if not destination.is_file() or destination.stat().st_size <= 0:
-        raise MediaError("Không tạo được picture có lời.")
+        raise MediaError("Không tạo được picture.")
     return destination
 
 
@@ -1857,8 +1858,25 @@ def mux_outputs(
     output_dir: Path,
     ambience: Path | None = None,
     loop_ambience: bool = False,
+    single_output: bool = False,
+    single_name: str = "",
     log,
-) -> tuple[Path, Path]:
+) -> tuple[Path, Path, Path | None]:
+    if single_output:
+        if not single_name:
+            raise MediaError("Thiếu tên file cho video không lời.")
+        single = Path(output_dir) / single_name
+        _mux(
+            picture,
+            original_audio,
+            single,
+            cover_duration,
+            log,
+            "video",
+            ambience=ambience,
+            loop_ambience=loop_ambience,
+        )
+        return single, single, single
     vocal_out = Path(output_dir) / vocal_name
     instrumental_out = Path(output_dir) / instrumental_name
     _mux(
@@ -1881,7 +1899,7 @@ def mux_outputs(
         ambience=ambience,
         loop_ambience=loop_ambience,
     )
-    return vocal_out, instrumental_out
+    return vocal_out, instrumental_out, None
 
 
 def render_videos(
@@ -1911,6 +1929,8 @@ def render_videos(
     chapters: list[dict] | None = None,
     chapter_cards: list[dict] | None = None,
     chapter_card_style: dict | None = None,
+    single_output: bool = False,
+    single_name: str = "",
     progress=None,
     log,
 ) -> RenderResult:
@@ -1957,7 +1977,7 @@ def render_videos(
         log=log,
     )
 
-    log("2/2 Đang ghép lời và tiếng.")
+    log("2/2 Đang ghép hình và tiếng." if not lines else "2/2 Đang ghép lời và tiếng.")
     work = Path(tempfile.mkdtemp(prefix=".karaoke-render-", dir=str(output_dir)))
     try:
         def picture_progress(done, total) -> None:
@@ -2091,7 +2111,7 @@ def render_videos(
             except Exception:
                 pass
         mux_started = time.perf_counter()
-        vocal_out, instrumental_out = mux_outputs(
+        vocal_out, instrumental_out, single_out = mux_outputs(
             picture,
             original_audio=original_audio,
             instrumental_audio=instrumental_audio,
@@ -2101,6 +2121,8 @@ def render_videos(
             output_dir=output_dir,
             ambience=ambience,
             loop_ambience=total > MAX_AMBIENT_DURATION,
+            single_output=single_output,
+            single_name=single_name,
             log=log,
         )
         log(f"Mux: {time.perf_counter() - mux_started:.1f}s.")
@@ -2113,6 +2135,11 @@ def render_videos(
                 progress(1.0, 1.0)
             except Exception:
                 pass
-        return RenderResult(vocal=vocal_out, instrumental=instrumental_out, background=build)
+        return RenderResult(
+            vocal=vocal_out,
+            instrumental=instrumental_out,
+            background=build,
+            single=single_out,
+        )
     finally:
         shutil.rmtree(work, ignore_errors=True)

@@ -185,6 +185,7 @@ class ProjectFieldsRequest(BaseModel):
     chapters: list[dict] = Field(default_factory=list)
     kind: str = "song"
     parent_suite: str = ""
+    instrumental_only: bool = False
     language: str = "vi"
     model_name: str = "small"
     device: str = "cpu"
@@ -406,7 +407,7 @@ def _default_dir(kind: str, requested: str) -> str:
     root = audio_root()
     songs = root / "Songs"
     separated = root / "Separated" / "Kim2"
-    if kind == "original" and songs.is_dir():
+    if kind in {"original", "audio"} and songs.is_dir():
         return str(songs)
     if kind in {"vocal", "instrumental"} and separated.is_dir():
         return str(separated)
@@ -445,6 +446,7 @@ def _browse_script(kind: str, directory: str) -> str:
     location = _apple_string(directory)
     prompt = {
         "original": "Chọn audio gốc",
+        "audio": "Chọn audio chương",
         "vocal": "Chọn file vocal",
         "instrumental": "Chọn file instrumental",
         "cover": "Chọn ảnh bìa",

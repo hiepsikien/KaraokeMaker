@@ -105,6 +105,14 @@ export function Dashboard() {
               <IconSparkles />
               Tạo tổ khúc
             </button>
+            <button
+              type="button"
+              className={btnSecondary}
+              onClick={() => void navigate("/suite?new=1&instrumental=1")}
+            >
+              <IconSparkles />
+              Tổ khúc không lời
+            </button>
             <button type="button" className={btnPrimary} onClick={() => void navigate("/project?new=1")}>
               <IconPlus />
               Tạo dự án mới

@@ -97,7 +97,7 @@ def grant_suite_paths(payload: dict) -> None:
     for chapter in chapters:
         if not isinstance(chapter, dict):
             continue
-        for key in ("project", "image"):
+        for key in ("project", "image", "audio"):
             text = str(chapter.get(key) or "").strip()
             if text:
                 grant(Path(text))

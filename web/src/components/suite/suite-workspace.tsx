@@ -39,12 +39,13 @@ type Suite = {
   cover_duration: number;
   image_duration: number;
   chapter_gap: number;
+  instrumental_only: boolean;
   chapter_card: ChapterCardSettings;
   presentation: Presentation;
   chapters: SuiteChapter[];
   path: string;
   status: string;
-  outputs?: { vocal?: string; instrumental?: string; directory?: string } | null;
+  outputs?: { vocal?: string; instrumental?: string; single?: string; directory?: string } | null;
 };
 
 type ChapterInfo = SuiteChapter & {
@@ -64,7 +65,7 @@ type Job = {
   error: string;
   log: string[];
   render_percent?: number;
-  outputs?: { vocal?: string; instrumental?: string; directory?: string } | null;
+  outputs?: { vocal?: string; instrumental?: string; single?: string; directory?: string } | null;
 };
 
 const DEFAULT_CARD: ChapterCardSettings = {
@@ -94,6 +95,7 @@ function emptySuite(): Suite {
     cover_duration: 5,
     image_duration: 8,
     chapter_gap: 0,
+    instrumental_only: false,
     chapter_card: { ...DEFAULT_CARD },
     presentation: defaultPresentation(),
     chapters: [],
@@ -119,6 +121,7 @@ export function SuiteWorkspace() {
   const { push } = useNotices();
   const projectPath = params.get("project") || "";
   const isNew = params.get("new") === "1";
+  const instrumentalNew = params.get("instrumental") === "1";
   const [suite, setSuite] = useState<Suite>(() => emptySuite());
   const [loading, setLoading] = useState(Boolean(projectPath));
   const [busy, setBusy] = useState("");
@@ -129,6 +132,9 @@ export function SuiteWorkspace() {
   async function hydrateChapters(chapters: SuiteChapter[]) {
     const hydrated = await Promise.all(
       chapters.map(async (chapter) => {
+        if (chapter.audio) {
+          return { ...chapter, missing: false, line_count: 0, has_original: true };
+        }
         if (!chapter.project) return chapter;
         try {
           const response = await fetch("/api/suites/chapter-info", {
@@ -201,7 +207,7 @@ export function SuiteWorkspace() {
     }
     setLoading(false);
     if (isNew) {
-      setSuite(emptySuite());
+      setSuite({ ...emptySuite(), instrumental_only: instrumentalNew });
       setDirty(false);
       fetch("/api/defaults")
         .then((response) => response.json())
@@ -212,7 +218,7 @@ export function SuiteWorkspace() {
         })
         .catch(() => undefined);
     }
-  }, [projectPath, isNew]);
+  }, [projectPath, isNew, instrumentalNew]);
 
   useEffect(() => {
     if (!job || job.status === "done" || job.status === "error") return;
@@ -232,7 +238,9 @@ export function SuiteWorkspace() {
   }, [job, push]);
 
   const totalChapters = suite.chapters.length;
-  const readyChapters = suite.chapters.filter((chapter) => chapter.project).length;
+  const readyChapters = suite.chapters.filter((chapter) =>
+    suite.instrumental_only ? Boolean(chapter.audio && chapter.image) : Boolean(chapter.project),
+  ).length;
   const output = useMemo(() => suite.outputs || job?.outputs || null, [suite.outputs, job?.outputs]);
   const rendering = job?.status === "rendering" || busy === "render";
 
@@ -262,6 +270,22 @@ export function SuiteWorkspace() {
       presentation: {
         ...current.presentation,
         cover: { ...current.presentation.cover, credit_order: value },
+      },
+    }));
+    setDirty(true);
+  }
+
+  function setInstrumentalOnly(value: boolean) {
+    setSuite((current) => ({
+      ...current,
+      instrumental_only: value,
+      chapter_card: {
+        ...current.chapter_card,
+        // "Chỉ khi vào lời" can never fire without lyrics.
+        collapse_trigger:
+          value && current.chapter_card.collapse_trigger === "lyrics"
+            ? "time"
+            : current.chapter_card.collapse_trigger,
       },
     }));
     setDirty(true);
@@ -297,6 +321,26 @@ export function SuiteWorkspace() {
   }
 
   async function addChapter() {
+    if (suite.instrumental_only) {
+      const paths = await browse("audio");
+      const path = paths[0];
+      if (!path) return;
+      const images = await browse("images");
+      const index = suite.chapters.length;
+      const chapter: ChapterInfo = {
+        id: `ch${String(index + 1).padStart(2, "0")}-${Date.now().toString(36)}`,
+        label: `Chương ${index + 1}`,
+        title: fileName(path).replace(/\.[^.]+$/, ""),
+        image: images[0] || "",
+        project: "",
+        audio: path,
+        missing: false,
+        has_original: true,
+        line_count: 0,
+      };
+      update("chapters", [...suite.chapters, chapter]);
+      return;
+    }
     const paths = await browse("project");
     const path = paths[0];
     if (!path) return;
@@ -327,6 +371,13 @@ export function SuiteWorkspace() {
   }
 
   async function relinkChapter(index: number) {
+    if (suite.instrumental_only) {
+      const paths = await browse("audio");
+      const path = paths[0];
+      if (!path) return;
+      updateChapter(index, { audio: path, missing: false, has_original: true });
+      return;
+    }
     const paths = await browse("project");
     const path = paths[0];
     if (!path) return;
@@ -377,12 +428,13 @@ export function SuiteWorkspace() {
         ...suite,
         kind: "suite",
         project_path: suite.path,
-        chapters: suite.chapters.map(({ id, label, title, image, project }) => ({
+        chapters: suite.chapters.map(({ id, label, title, image, project, audio }) => ({
           id,
           label,
           title,
           image,
           project,
+          audio,
         })),
       };
       const response = await fetch(suite.path ? "/api/suites/save" : "/api/suites", {
@@ -412,7 +464,7 @@ export function SuiteWorkspace() {
   }
 
   async function openOutputFolder() {
-    const path = output?.vocal || output?.instrumental || output?.directory || suite.output_dir;
+    const path = output?.single || output?.vocal || output?.instrumental || output?.directory || suite.output_dir;
     if (!path) return;
     setBusy("reveal");
     try {
@@ -462,15 +514,22 @@ export function SuiteWorkspace() {
     return <p className="py-10 text-sm text-[var(--muted)]">Đang mở tổ khúc…</p>;
   }
 
+  const instrumental = suite.instrumental_only;
+  const canChangeMode = totalChapters === 0;
+
   return (
     <>
       <PageHeader
         title={suite.title || "Tổ khúc mới"}
-        description="Ghép nhiều dự án chương thành một bản. Mỗi chương có ảnh nền, title và subtitle riêng."
+        description={
+          instrumental
+            ? "Ghép các chương không lời: mỗi chương có audio, ảnh nền và title riêng. Xuất một video duy nhất."
+            : "Ghép nhiều dự án chương thành một bản. Mỗi chương có ảnh nền, title và subtitle riêng."
+        }
         actions={
           <>
             <button type="button" className={btnSecondary} onClick={() => void addChapter()} disabled={busy !== "" || rendering}>
-              <IconPlus /> Thêm chương
+              <IconPlus /> {instrumental ? "Thêm chương không lời" : "Thêm chương"}
             </button>
             <button type="button" className={btnSecondary} onClick={() => void save()} disabled={busy !== "" || rendering}>
               <IconSave /> {busy === "save" ? "Đang lưu…" : "Lưu"}
@@ -484,7 +543,7 @@ export function SuiteWorkspace() {
               title={rendering ? "Đang xuất" : undefined}
             >
               <IconRefresh className={rendering ? "h-4 w-4 animate-spin" : "h-4 w-4"} />
-              {rendering ? "Đang xuất" : "Xuất tổ khúc"}
+              {rendering ? "Đang xuất" : instrumental ? "Xuất video" : "Xuất tổ khúc"}
             </button>
           </>
         }
@@ -501,28 +560,46 @@ export function SuiteWorkspace() {
           <Panel className="space-y-4">
             <SectionTitle>Thông tin chung</SectionTitle>
             <div className="grid gap-4 sm:grid-cols-2">
-              <Field label="Tên tổ khúc" htmlFor="suite-title" className="sm:col-span-2">
+              <Field label={instrumental ? "Tên concerto / tổ khúc" : "Tên tổ khúc"} htmlFor="suite-title" className="sm:col-span-2">
                 <TextInput
                   id="suite-title"
                   value={suite.title}
                   onChange={(event) => update("title", event.target.value)}
-                  placeholder="Cổ Nguyệt Đường"
+                  placeholder={instrumental ? "Violin Concerto No. 1" : "Cổ Nguyệt Đường"}
                 />
               </Field>
-              <Field label="Tác giả" htmlFor="suite-artist">
+              <Field label={instrumental ? "Nghệ sĩ / Dàn nhạc" : "Tác giả"} htmlFor="suite-artist">
                 <TextInput
                   id="suite-artist"
                   value={suite.artist}
                   onChange={(event) => update("artist", event.target.value)}
+                  placeholder={instrumental ? "Violin: ... · Dàn nhạc: ..." : ""}
                 />
               </Field>
-              <Field label="Dòng chú thích trên bìa" htmlFor="suite-cover-line">
+              <Field label={instrumental ? "Nhạc sĩ (dòng chú thích)" : "Dòng chú thích trên bìa"} htmlFor="suite-cover-line">
                 <TextInput
                   id="suite-cover-line"
                   value={suite.cover_line}
                   onChange={(event) => update("cover_line", event.target.value)}
+                  placeholder={instrumental ? "Nhạc sĩ: ..." : ""}
                 />
               </Field>
+              <label className="flex items-start gap-3 rounded-xl border border-[var(--line)] bg-black/15 p-3 sm:col-span-2">
+                <input
+                  type="checkbox"
+                  className="mt-1 accent-[var(--gold)]"
+                  checked={suite.instrumental_only}
+                  disabled={!canChangeMode}
+                  onChange={(event) => setInstrumentalOnly(event.target.checked)}
+                />
+                <span className="text-sm leading-6">
+                  <span className="block font-semibold text-[var(--paper)]">Tổ khúc không lời (chỉ nhạc)</span>
+                  <span className="block text-xs text-[var(--muted)]">
+                    Mỗi chương chỉ cần audio, ảnh nền và title. Không cần lời, vocal hay project đã căn lời.
+                    {!canChangeMode ? " Xoá hết chương nếu muốn đổi chế độ." : ""}
+                  </span>
+                </span>
+              </label>
               <Field
                 label="Thứ tự dòng trên bìa"
                 htmlFor="suite-credit-order"
@@ -622,8 +699,10 @@ export function SuiteWorkspace() {
                     updateCard("collapse_trigger", event.target.value as ChapterCardSettings["collapse_trigger"])
                   }
                 >
-                  <option value="lyrics_or_time">Khi vào lời hoặc sau N giây</option>
-                  <option value="lyrics">Chỉ khi vào lời</option>
+                  <option value="lyrics_or_time">
+                    {instrumental ? "Sau N giây" : "Khi vào lời hoặc sau N giây"}
+                  </option>
+                  {instrumental ? null : <option value="lyrics">Chỉ khi vào lời</option>}
                   <option value="time">Chỉ sau N giây</option>
                 </Select>
               </Field>
@@ -670,7 +749,7 @@ export function SuiteWorkspace() {
                 <div className="flex items-center gap-2">
                   <Badge tone="info">{readyChapters}/{totalChapters} chương</Badge>
                   <button type="button" className={btnSecondary} onClick={() => void addChapter()} disabled={busy !== "" || rendering}>
-                    <IconPlus className="h-3.5 w-3.5" /> Thêm chương
+                    <IconPlus className="h-3.5 w-3.5" /> {instrumental ? "Thêm chương không lời" : "Thêm chương"}
                   </button>
                 </div>
               }
@@ -680,12 +759,40 @@ export function SuiteWorkspace() {
             {totalChapters === 0 ? (
               <EmptyState
                 title="Chưa có chương"
-                description="Bấm Thêm chương ở trên để chọn các dự án đã căn lời. Mỗi chương sửa lời/timing bằng editor hiện tại."
+                description={
+                  instrumental
+                    ? "Bấm Thêm chương không lời để chọn audio và ảnh nền cho từng chương."
+                    : "Bấm Thêm chương ở trên để chọn các dự án đã căn lời. Mỗi chương sửa lời/timing bằng editor hiện tại."
+                }
               />
             ) : (
               <ol className="space-y-3">
                 {suite.chapters.map((chapter, index) => {
                   const info = chapter as ChapterInfo;
+                  const audioReady = Boolean(chapter.audio);
+                  const imageReady = Boolean(chapter.image);
+                  const badgeTone = instrumental
+                    ? !audioReady
+                      ? "danger"
+                      : !imageReady
+                        ? "gold"
+                        : "success"
+                    : info.missing
+                      ? "danger"
+                      : info.line_count
+                        ? "success"
+                        : "muted";
+                  const badgeText = instrumental
+                    ? !audioReady
+                      ? "Thiếu audio"
+                      : !imageReady
+                        ? "Thiếu ảnh"
+                        : "Sẵn sàng"
+                    : info.missing
+                      ? "Thiếu project"
+                      : info.line_count
+                        ? `${info.line_count} câu`
+                        : "Chưa căn";
                   return (
                     <li key={`${chapter.id}-${index}`} className="rounded-2xl border border-[var(--line)] bg-black/15 p-3">
                       <div className="flex flex-wrap items-center gap-2">
@@ -702,12 +809,18 @@ export function SuiteWorkspace() {
                           onChange={(event) => updateChapter(index, { label: event.target.value })}
                           placeholder="Chương 1"
                         />
-                        <Badge tone={info.missing ? "danger" : info.line_count ? "success" : "muted"}>
-                          {info.missing ? "Thiếu project" : info.line_count ? `${info.line_count} câu` : "Chưa căn"}
-                        </Badge>
+                        <Badge tone={badgeTone}>{badgeText}</Badge>
                       </div>
                       <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-[var(--muted)]">
-                        <span className="truncate">{chapter.project ? fileName(chapter.project) : "Thiếu project"}</span>
+                        <span className="truncate">
+                          {instrumental
+                            ? chapter.audio
+                              ? fileName(chapter.audio)
+                              : "Thiếu audio"
+                            : chapter.project
+                              ? fileName(chapter.project)
+                              : "Thiếu project"}
+                        </span>
                         <button
                           type="button"
                           className={btnGhost}
@@ -718,23 +831,25 @@ export function SuiteWorkspace() {
                         >
                           <IconFolder className="h-3 w-3" /> {chapter.image ? fileName(chapter.image) : "Chọn ảnh"}
                         </button>
-                        <button
-                          type="button"
-                          className={btnGhost}
-                          onClick={() => {
-                            if (chapter.project) window.open(`/project?project=${encodeURIComponent(chapter.project)}`, "_blank");
-                          }}
-                          disabled={!chapter.project || info.missing}
-                        >
-                          <IconExternal className="h-3 w-3" /> Mở chương
-                        </button>
+                        {instrumental ? null : (
+                          <button
+                            type="button"
+                            className={btnGhost}
+                            onClick={() => {
+                              if (chapter.project) window.open(`/project?project=${encodeURIComponent(chapter.project)}`, "_blank");
+                            }}
+                            disabled={!chapter.project || info.missing}
+                          >
+                            <IconExternal className="h-3 w-3" /> Mở chương
+                          </button>
+                        )}
                         <button
                           type="button"
                           className={btnGhost}
                           onClick={() => void relinkChapter(index)}
                           disabled={busy !== "" || rendering}
                         >
-                          <IconFolder className="h-3 w-3" /> Đổi project
+                          <IconFolder className="h-3 w-3" /> {instrumental ? "Đổi audio" : "Đổi project"}
                         </button>
                         <button type="button" className={btnGhost} onClick={() => moveChapter(index, -1)} disabled={index === 0}>
                           ↑
@@ -779,13 +894,21 @@ export function SuiteWorkspace() {
               </div>
             ) : (
               <p className="text-xs leading-5 text-[var(--muted)]">
-                Lưu tổ khúc rồi bấm Xuất. Cần đủ project, lời đã căn, audio gốc và instrumental.
+                {instrumental
+                  ? "Lưu tổ khúc rồi bấm Xuất. Cần đủ audio và ảnh cho mỗi chương."
+                  : "Lưu tổ khúc rồi bấm Xuất. Cần đủ project, lời đã căn, audio gốc và instrumental."}
               </p>
             )}
-            {output?.vocal || output?.instrumental || output?.directory ? (
+            {output?.single || output?.vocal || output?.instrumental || output?.directory ? (
               <div className="space-y-2 text-xs">
-                <p className="truncate text-[var(--muted)]">Có giọng: {fileName(output.vocal || "")}</p>
-                <p className="truncate text-[var(--muted)]">Không lời: {fileName(output.instrumental || "")}</p>
+                {output?.single ? (
+                  <p className="truncate text-[var(--muted)]">Video: {fileName(output.single)}</p>
+                ) : (
+                  <>
+                    <p className="truncate text-[var(--muted)]">Có giọng: {fileName(output.vocal || "")}</p>
+                    <p className="truncate text-[var(--muted)]">Không lời: {fileName(output.instrumental || "")}</p>
+                  </>
+                )}
                 <button
                   type="button"
                   className={btnSecondary}
@@ -800,10 +923,21 @@ export function SuiteWorkspace() {
 
           <Panel className="space-y-2 text-xs leading-5 text-[var(--muted)]">
             <SectionTitle>Luồng làm việc</SectionTitle>
-            <p>1. Thêm chương từ project đã căn lời.</p>
-            <p>2. Chọn ảnh nền và title cho từng chương.</p>
-            <p>3. Lưu, rồi xuất một lần cho cả tổ khúc.</p>
-            <p className="text-[var(--paper)]">Sửa lời vẫn mở từng chương bằng editor hiện tại.</p>
+            {instrumental ? (
+              <>
+                <p>1. Thêm chương không lời: chọn audio và ảnh nền.</p>
+                <p>2. Nhập title lớn và nhãn subtitle cho từng chương.</p>
+                <p>3. Lưu, rồi xuất một video duy nhất.</p>
+                <p className="text-[var(--paper)]">Không cần tách giọng, nhập lời hay căn timing chữ.</p>
+              </>
+            ) : (
+              <>
+                <p>1. Thêm chương từ project đã căn lời.</p>
+                <p>2. Chọn ảnh nền và title cho từng chương.</p>
+                <p>3. Lưu, rồi xuất một lần cho cả tổ khúc.</p>
+                <p className="text-[var(--paper)]">Sửa lời vẫn mở từng chương bằng editor hiện tại.</p>
+              </>
+            )}
           </Panel>
         </aside>
       </div>

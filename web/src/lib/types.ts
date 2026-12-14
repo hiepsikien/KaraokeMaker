@@ -21,6 +21,7 @@ export type Outputs = {
   directory: string;
   vocal: string;
   instrumental: string;
+  single?: string;
   timing?: string;
   project?: string;
 };
@@ -443,6 +444,7 @@ export type SuiteChapter = {
   title: string;
   image: string;
   project: string;
+  audio?: string;
 };
 
 export type ChapterCardSettings = {
@@ -465,6 +467,7 @@ export type Project = {
   version: number;
   kind?: ProjectKind;
   parent_suite?: string;
+  instrumental_only?: boolean;
   status: "draft" | "aligned" | "exported";
   title: string;
   artist: string;
