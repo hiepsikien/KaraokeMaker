@@ -229,6 +229,30 @@ class ApproachBTests(unittest.TestCase):
             )
         )
 
+    def test_giant_window_does_not_hide_missing_lyrics(self):
+        # Tây Tiến shape: Gemini answered 28 of 46 lines, then stretched two
+        # short lines over 45s each. Those windows swallowed a whole verse, so
+        # span-based coverage looked healthy and the dropped verse was kept.
+        references = [f"câu {index}" for index in range(46)]
+        whisper = [
+            {"text": f"w{index}", "start": index * 5.0, "end": index * 5.0 + 1.0}
+            for index in range(60)
+        ]
+        gemini = [
+            {"text": "câu ngắn", "start": index * 5.0, "end": index * 5.0 + 1.0,
+             "status": "matched", "confidence": 0.9}
+            for index in range(26)
+        ]
+        gemini += [
+            {"text": "câu ngắn", "start": 40.0, "end": 160.0,
+             "status": "matched", "confidence": 0.9},
+            {"text": "câu ngắn", "start": 170.0, "end": 300.0,
+             "status": "matched", "confidence": 0.9},
+        ]
+        # The two giant windows cover most Whisper words, so the old check saw
+        # 100% word coverage and refused to chunk.
+        self.assertTrue(_needs_chunk(gemini, whisper, references, 300.0))
+
     def test_gemini_failure_falls_back_to_whisper(self):
         with tempfile.TemporaryDirectory() as folder:
             vocal = Path(folder) / "vocal.wav"

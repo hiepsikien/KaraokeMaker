@@ -110,6 +110,29 @@ def _region_has_missing_lyrics(
     ) >= 0.2
 
 
+def _window_limit(line: dict) -> float:
+    """Longest plausible window for one lyric line.
+
+    Gemini sometimes loses its place on a long song and returns one 40–50s
+    window for a short line. That window swallows several other lines, and
+    counting its words as "covered" hides the dropped verse from the coverage
+    check. 2.5s per word with a 12s floor still allows a slow, held ballad line.
+    """
+    words = max(1, len(str(line.get("text") or "").split()))
+    return max(12.0, 2.5 * words + 4.0)
+
+
+def _window_is_implausible(line: dict) -> bool:
+    if str(line.get("status") or "matched") not in {"matched", "repeat"}:
+        return False
+    return float(line["end"]) - float(line["start"]) > _window_limit(line)
+
+
+def _trusted_windows(gemini_lines: list[dict]) -> list[dict]:
+    """Drop mis-timed windows so their span cannot fake lyric coverage."""
+    return [line for line in gemini_lines if not _window_is_implausible(line)]
+
+
 def _needs_chunk(
     gemini_lines: list[dict],
     whisper_words: list[dict],
@@ -118,15 +141,22 @@ def _needs_chunk(
 ) -> bool:
     if not gemini_lines:
         return True
-    first = min(float(item["start"]) for item in gemini_lines)
-    covered = (
-        max(float(item["end"]) for item in gemini_lines) - first
-    ) / max(1.0, duration)
-    line_ratio = len(gemini_lines) / max(1, len(references))
+    trusted = _trusted_windows(gemini_lines)
+    lost_windows = len(trusted) < len(gemini_lines)
+    if trusted:
+        first = min(float(item["start"]) for item in trusted)
+        covered = (
+            max(float(item["end"]) for item in trusted) - first
+        ) / max(1.0, duration)
+    else:
+        first = float("inf")
+        covered = 0.0
+    line_ratio = len(trusted) / max(1, len(references))
     late_start = bool(whisper_words) and first > whisper_words[0]["start"] + 8.0
-    word_cov = _window_coverage(whisper_words, gemini_lines)
+    word_cov = _window_coverage(whisper_words, trusted)
     return (
-        covered < 0.55
+        lost_windows
+        or covered < 0.55
         or (line_ratio < 0.8 and word_cov < 0.75)
         or late_start
         or word_cov < 0.55
