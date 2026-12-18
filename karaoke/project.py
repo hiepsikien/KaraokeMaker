@@ -134,6 +134,8 @@ def _normalize_chapter(value: Any, index: int = 0) -> dict:
         "title": " ".join(str(data.get("title") or "").split())[:200],
         "image": str(data.get("image") or "").strip(),
         "project": str(data.get("project") or "").strip(),
+        # An audio-only chapter needs no project, lyrics or vocal stem.
+        "audio": str(data.get("audio") or "").strip(),
     }
 
 
@@ -153,6 +155,7 @@ def empty_project() -> dict:
         "version": PROJECT_VERSION,
         "kind": "song",
         "parent_suite": "",
+        "instrumental_only": False,
         "status": "draft",
         "title": "",
         "artist": "",
@@ -218,6 +221,7 @@ def project_from_fields(payload: dict, *, lines: list[dict] | None = None, statu
     project = empty_project()
     project["kind"] = _normalize_kind(payload.get("kind"))
     project["parent_suite"] = str(payload.get("parent_suite") or "").strip()
+    project["instrumental_only"] = bool(payload.get("instrumental_only"))
     project["title"] = _optional_str(payload.get("title"))
     project["artist"] = _optional_str(payload.get("artist"))
     project["cover_line"] = _optional_str(payload.get("cover_line"))
@@ -273,6 +277,7 @@ def public_project(project: dict, path: Path | None = None) -> dict:
         "version": int(project.get("version") or PROJECT_VERSION),
         "kind": _normalize_kind(project.get("kind")),
         "parent_suite": str(project.get("parent_suite") or "").strip(),
+        "instrumental_only": bool(project.get("instrumental_only", False)),
         "status": project.get("status") or "draft",
         "title": project.get("title") or "",
         "artist": project.get("artist") or "",

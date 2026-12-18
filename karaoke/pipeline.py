@@ -653,6 +653,28 @@ def unique_export_names(
     raise JobError("Không tạo được tên file xuất mới. Thử lại sau một giây.")
 
 
+def unique_single_export_name(
+    output_dir: Path,
+    stem: str,
+    fmt: str,
+    profile_id: str = "",
+) -> str:
+    """Filename for an instrumental-only video (no vocal/instrumental pair)."""
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    ext = f".{fmt}"
+    label = {
+        "portrait_1080x1920": " (dọc)",
+        "square_1080": " (vuông)",
+        "portrait_4x5": " (4x5)",
+    }.get(normalize_profile_id(profile_id), "")
+    for index in range(0, 50):
+        suffix = stamp if index == 0 else f"{stamp}-{index + 1}"
+        name = f"{stem}{label} {suffix}{ext}"
+        if not (output_dir / name).exists():
+            return name
+    raise JobError("Không tạo được tên file xuất mới. Thử lại sau một giây.")
+
+
 def render_job(
     prepared: dict,
     lines: list[dict],

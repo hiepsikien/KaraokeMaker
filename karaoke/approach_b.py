@@ -110,6 +110,78 @@ def _region_has_missing_lyrics(
     ) >= 0.2
 
 
+def _window_limit(line: dict) -> float:
+    """Longest plausible window for one lyric line.
+
+    Gemini sometimes loses its place on a long song and returns one 40–50s
+    window for a short line. That window swallows several other lines, and
+    counting its words as "covered" hides the dropped verse from the coverage
+    check. 2.5s per word with a 12s floor still allows a slow, held ballad line.
+    """
+    words = max(1, len(str(line.get("text") or "").split()))
+    return max(12.0, 2.5 * words + 4.0)
+
+
+def _window_is_implausible(line: dict) -> bool:
+    if str(line.get("status") or "matched") not in {"matched", "repeat"}:
+        return False
+    return float(line["end"]) - float(line["start"]) > _window_limit(line)
+
+
+def _trusted_windows(gemini_lines: list[dict]) -> list[dict]:
+    """Drop mis-timed windows so their span cannot fake lyric coverage."""
+    return [line for line in gemini_lines if not _window_is_implausible(line)]
+
+
+def _uncovered_run(
+    whisper_words: list[dict],
+    gemini_lines: list[dict],
+    *,
+    min_seconds: float = 6.0,
+    min_words: int = 5,
+) -> bool:
+    """True when Whisper hears a sustained region that no Gemini line covers.
+
+    Global word coverage can still look healthy when Gemini loses its place
+    and shifts one block 30-50s late: the shifted windows cover other singing
+    while the real region is left completely uncovered. Look for a contiguous
+    uncovered run instead of averaging over the whole song.
+    """
+    if not whisper_words or not gemini_lines:
+        return False
+    windows = [
+        (float(line["start"]) - 1.0, float(line["end"]) + 1.0)
+        for line in gemini_lines
+    ]
+    run_start: float | None = None
+    run_end = 0.0
+    run_count = 0
+    for word in sorted(whisper_words, key=lambda item: float(item["start"])):
+        start = float(word["start"])
+        end = float(word["end"])
+        mid = (start + end) / 2.0
+        if any(left <= mid <= right for left, right in windows):
+            if (
+                run_start is not None
+                and run_end - run_start >= min_seconds
+                and run_count >= min_words
+            ):
+                return True
+            run_start = None
+            run_end = 0.0
+            run_count = 0
+            continue
+        if run_start is None:
+            run_start = start
+        run_end = max(run_end, end)
+        run_count += 1
+    return (
+        run_start is not None
+        and run_end - run_start >= min_seconds
+        and run_count >= min_words
+    )
+
+
 def _needs_chunk(
     gemini_lines: list[dict],
     whisper_words: list[dict],
@@ -118,18 +190,26 @@ def _needs_chunk(
 ) -> bool:
     if not gemini_lines:
         return True
-    first = min(float(item["start"]) for item in gemini_lines)
-    covered = (
-        max(float(item["end"]) for item in gemini_lines) - first
-    ) / max(1.0, duration)
-    line_ratio = len(gemini_lines) / max(1, len(references))
+    trusted = _trusted_windows(gemini_lines)
+    lost_windows = len(trusted) < len(gemini_lines)
+    if trusted:
+        first = min(float(item["start"]) for item in trusted)
+        covered = (
+            max(float(item["end"]) for item in trusted) - first
+        ) / max(1.0, duration)
+    else:
+        first = float("inf")
+        covered = 0.0
+    line_ratio = len(trusted) / max(1, len(references))
     late_start = bool(whisper_words) and first > whisper_words[0]["start"] + 8.0
-    word_cov = _window_coverage(whisper_words, gemini_lines)
+    word_cov = _window_coverage(whisper_words, trusted)
     return (
-        covered < 0.55
+        lost_windows
+        or covered < 0.55
         or (line_ratio < 0.8 and word_cov < 0.75)
         or late_start
         or word_cov < 0.55
+        or _uncovered_run(whisper_words, trusted)
     )
 
 

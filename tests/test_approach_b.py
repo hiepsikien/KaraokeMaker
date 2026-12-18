@@ -229,6 +229,65 @@ class ApproachBTests(unittest.TestCase):
             )
         )
 
+    def test_giant_window_does_not_hide_missing_lyrics(self):
+        # Tây Tiến shape: Gemini answered 28 of 46 lines, then stretched two
+        # short lines over 45s each. Those windows swallowed a whole verse, so
+        # span-based coverage looked healthy and the dropped verse was kept.
+        references = [f"câu {index}" for index in range(46)]
+        whisper = [
+            {"text": f"w{index}", "start": index * 5.0, "end": index * 5.0 + 1.0}
+            for index in range(60)
+        ]
+        gemini = [
+            {"text": "câu ngắn", "start": index * 5.0, "end": index * 5.0 + 1.0,
+             "status": "matched", "confidence": 0.9}
+            for index in range(26)
+        ]
+        gemini += [
+            {"text": "câu ngắn", "start": 40.0, "end": 160.0,
+             "status": "matched", "confidence": 0.9},
+            {"text": "câu ngắn", "start": 170.0, "end": 300.0,
+             "status": "matched", "confidence": 0.9},
+        ]
+        # The two giant windows cover most Whisper words, so the old check saw
+        # 100% word coverage and refused to chunk.
+        self.assertTrue(_needs_chunk(gemini, whisper, references, 300.0))
+
+    def test_shifted_block_with_healthy_global_coverage_triggers_chunk(self):
+        # Bản Điều Trần shape: Gemini returned every line with plausible
+        # windows, but shifted a whole block ~40s late. Global word coverage
+        # was ~80%, yet the real 72-112s singing region had no window at all.
+        references = [f"câu một hai ba bốn năm {index}" for index in range(20)]
+        whisper = [
+            {"text": f"w{index}", "start": float(index), "end": float(index) + 0.8}
+            for index in range(100)
+        ]
+        gemini = []
+        for index in range(10):
+            gemini.append(
+                {
+                    "text": "câu một hai ba bốn năm",
+                    "start": float(index * 3),
+                    "end": float(index * 3) + 2.8,
+                    "status": "matched",
+                    "confidence": 0.9,
+                }
+            )
+        for index in range(10):
+            gemini.append(
+                {
+                    "text": "câu một hai ba bốn năm",
+                    "start": 50.0 + float(index * 5),
+                    "end": 50.0 + float(index * 5) + 4.8,
+                    "status": "matched",
+                    "confidence": 0.9,
+                }
+            )
+        from karaoke.approach_b import _window_coverage
+
+        self.assertGreater(_window_coverage(whisper, gemini), 0.75)
+        self.assertTrue(_needs_chunk(gemini, whisper, references, 100.0))
+
     def test_gemini_failure_falls_back_to_whisper(self):
         with tempfile.TemporaryDirectory() as folder:
             vocal = Path(folder) / "vocal.wav"

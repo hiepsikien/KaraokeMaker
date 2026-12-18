@@ -26,8 +26,13 @@ from karaoke.chapter_cards import (
     subtitle_text,
 )
 from karaoke.errors import JobError
-from karaoke.media import IMAGE_SUFFIXES, MediaError, probe_duration, safe_title
-from karaoke.pipeline import normalize_edited_lines, normalize_export_format, unique_export_names
+from karaoke.media import AUDIO_SUFFIXES, IMAGE_SUFFIXES, MediaError, probe_duration, safe_title
+from karaoke.pipeline import (
+    normalize_edited_lines,
+    normalize_export_format,
+    unique_export_names,
+    unique_single_export_name,
+)
 from karaoke.presentation import normalize_overlay_effects, normalize_presentation, normalize_typography, normalize_waveform
 from karaoke.profiles import get_profile
 from karaoke.project import load_project, project_from_fields, save_project
@@ -87,7 +92,31 @@ def _chapter_image(entry: dict, project: dict) -> Path:
     )
 
 
-def _chapter_length(project: dict, label: str) -> float:
+def _chapter_audio(entry: dict, project: dict, label: str) -> Path:
+    """Audio source for a chapter: inline audio, or the project's original."""
+    text = str(entry.get("audio") or "").strip()
+    if text:
+        path = Path(text).expanduser()
+        if not path.is_file() or path.suffix.lower() not in AUDIO_SUFFIXES:
+            raise JobError(f"Chương «{label}» thiếu file audio hợp lệ.")
+        try:
+            return ensure_allowed(path)
+        except Exception as error:
+            raise JobError(str(error)) from error
+    original = Path(str(project.get("original_audio") or "")).expanduser()
+    if not original.is_file():
+        raise JobError(f"Chương «{label}» thiếu audio gốc.")
+    return original
+
+
+def _chapter_length(entry: dict, project: dict, label: str) -> float:
+    text = str(entry.get("audio") or "").strip()
+    if text:
+        audio = _chapter_audio(entry, project, label)
+        try:
+            return float(probe_duration(audio))
+        except MediaError as error:
+            raise JobError(str(error)) from error
     original = Path(str(project.get("original_audio") or "")).expanduser()
     instrumental = Path(str(project.get("instrumental_audio") or "")).expanduser()
     if not original.is_file():
@@ -131,6 +160,8 @@ def _concat_track(
     gaps: list[float],
     destination: Path,
     log,
+    *,
+    seamless: bool = False,
 ) -> None:
     if not inputs:
         raise JobError("Tổ khúc chưa có chương để ghép audio.")
@@ -140,14 +171,26 @@ def _concat_track(
     filters: list[str] = []
     for index, (length, gap) in enumerate(zip(lengths, gaps)):
         fade = min(0.03, max(0.0, length / 4))
-        fade_out_start = max(0.0, length - fade)
-        filters.append(
-            f"[{index}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
-            f"atrim=0:{length:.6f},asetpts=PTS-STARTPTS,"
-            f"afade=t=in:st=0:d={fade:.6f},"
-            f"afade=t=out:st={fade_out_start:.6f}:d={fade:.6f},"
-            f"apad=whole_dur={length + gap:.6f}[a{index}]"
-        )
+        # Keep attacca movements (gap = 0) seamless. Fading both sides of an
+        # interior boundary would carve a 60ms dip out of a sustained note.
+        if seamless:
+            fade_in = fade if index == 0 or gaps[index - 1] > 0 else 0.0
+            fade_out = fade if index == len(inputs) - 1 or gap > 0 else 0.0
+        else:
+            fade_in = fade
+            fade_out = fade
+        fade_out_start = max(0.0, length - fade_out)
+        filter_parts = [
+            f"[{index}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo",
+            f"atrim=0:{length:.6f}",
+            "asetpts=PTS-STARTPTS",
+        ]
+        if fade_in > 0:
+            filter_parts.append(f"afade=t=in:st=0:d={fade_in:.6f}")
+        if fade_out > 0:
+            filter_parts.append(f"afade=t=out:st={fade_out_start:.6f}:d={fade_out:.6f}")
+        filter_parts.append(f"apad=whole_dur={length + gap:.6f}[a{index}]")
+        filters.append(",".join(filter_parts))
     joined = "".join(f"[a{index}]" for index in range(len(inputs)))
     filters.append(f"{joined}concat=n={len(inputs)}:v=0:a=1[out]")
     temporary = destination.with_name(
@@ -189,18 +232,21 @@ def _concat_audio(
     gaps: list[float],
     output_dir: Path,
     log,
+    *,
+    instrumental_only: bool = False,
 ) -> tuple[Path, Path, dict]:
     media_dir = output_dir / SUITE_MEDIA_DIR
     media_dir.mkdir(parents=True, exist_ok=True)
     digest = _audio_hash(chapters, lengths, gaps).removeprefix("sha256:")[:24]
     original = media_dir / f"merged-original-{digest}.wav"
-    instrumental = media_dir / f"merged-instrumental-{digest}.wav"
+    instrumental = original if instrumental_only else media_dir / f"merged-instrumental-{digest}.wav"
     manifest_path = media_dir / f"manifest-{digest}.json"
     manifest: dict[str, Any] = {
         "schema_version": SUITE_SCHEMA_VERSION,
         "audio_hash": "sha256:" + digest,
         "original": str(original),
         "instrumental": str(instrumental),
+        "instrumental_only": bool(instrumental_only),
         "chapters": [],
     }
     expected = sum(lengths) + sum(gaps)
@@ -215,14 +261,19 @@ def _concat_audio(
     if cached_manifest is not None:
         try:
             original_ok = abs(float(probe_duration(original)) - expected) <= max(0.1, expected * 0.005)
-            instrumental_ok = abs(float(probe_duration(instrumental)) - expected) <= max(0.1, expected * 0.005)
+            instrumental_ok = (
+                True
+                if instrumental_only
+                else abs(float(probe_duration(instrumental)) - expected) <= max(0.1, expected * 0.005)
+            )
         except MediaError:
             original_ok = instrumental_ok = False
         if original_ok and instrumental_ok:
             return original, instrumental, cached_manifest
     # A partial/corrupt WAV must never be reused. Drop both before rebuilding.
     original.unlink(missing_ok=True)
-    instrumental.unlink(missing_ok=True)
+    if not instrumental_only:
+        instrumental.unlink(missing_ok=True)
 
     _concat_track(
         [Path(str(chapter["project"]["original_audio"])).expanduser() for chapter in chapters],
@@ -230,14 +281,16 @@ def _concat_audio(
         gaps,
         original,
         log,
+        seamless=instrumental_only,
     )
-    _concat_track(
-        [Path(str(chapter["project"]["instrumental_audio"])).expanduser() for chapter in chapters],
-        lengths,
-        gaps,
-        instrumental,
-        log,
-    )
+    if not instrumental_only:
+        _concat_track(
+            [Path(str(chapter["project"]["instrumental_audio"])).expanduser() for chapter in chapters],
+            lengths,
+            gaps,
+            instrumental,
+            log,
+        )
     offset = 0.0
     for index, (chapter, length, gap) in enumerate(zip(chapters, lengths, gaps)):
         manifest["chapters"].append(
@@ -276,18 +329,30 @@ def validate_suite(suite: dict) -> list[str]:
     chapters = suite.get("chapters")
     if not isinstance(chapters, list) or not chapters:
         return ["Tổ khúc chưa có chương nào."]
+    instrumental_only = bool(suite.get("instrumental_only"))
     for index, entry in enumerate(chapters):
         if not isinstance(entry, dict):
             errors.append(f"Chương {index + 1} không hợp lệ.")
             continue
         label = str(entry.get("label") or entry.get("title") or f"Chương {index + 1}")
+        if instrumental_only:
+            if not str(entry.get("audio") or "").strip():
+                errors.append(f"Chương «{label}» thiếu file audio.")
+                continue
+            try:
+                _chapter_length(entry, {}, label)
+                _chapter_image(entry, {})
+            except JobError as error:
+                errors.append(str(error))
+                continue
+            continue
         try:
             project, _path = _chapter_project(entry)
         except JobError as error:
             errors.append(str(error))
             continue
         try:
-            length = _chapter_length(project, label)
+            length = _chapter_length(entry, project, label)
             _chapter_image(entry, project)
         except JobError as error:
             errors.append(str(error))
@@ -364,11 +429,30 @@ def compile_suite(
         raise JobError(errors[0] if len(errors) == 1 else "Tổ khúc còn lỗi:\n" + "\n".join(errors))
 
     raw_chapters = list(suite.get("chapters") or [])
+    instrumental_only = bool(suite.get("instrumental_only"))
     chapters: list[dict] = []
     for index, entry in enumerate(raw_chapters):
-        project, project_path = _chapter_project(entry)
         label = " ".join(str(entry.get("label") or "").split()) or f"Chương {index + 1}"
-        title = " ".join(str(entry.get("title") or "").split()) or str(project.get("title") or "")
+        if instrumental_only:
+            audio = _chapter_audio(entry, {}, label)
+            image_path = _chapter_image(entry, {})
+            title = (
+                " ".join(str(entry.get("title") or "").split())
+                or Path(audio).stem
+            )
+            project_path = None
+            project = {
+                "original_audio": str(audio),
+                "instrumental_audio": str(audio),
+                "lines": [],
+                "background_images": [str(image_path)],
+                "cover_image": str(image_path),
+                "background_effects": [],
+            }
+        else:
+            project, project_path = _chapter_project(entry)
+            image_path = _chapter_image(entry, project)
+            title = " ".join(str(entry.get("title") or "").split()) or str(project.get("title") or "")
         chapters.append(
             {
                 **entry,
@@ -376,9 +460,9 @@ def compile_suite(
                 "label": label,
                 "title": title,
                 "project": project,
-                "project_path": str(project_path),
-                "image_path": _chapter_image(entry, project),
-                "length": _chapter_length(project, label),
+                "project_path": str(project_path or ""),
+                "image_path": image_path,
+                "length": _chapter_length(entry, project, label),
             }
         )
 
@@ -398,7 +482,9 @@ def compile_suite(
     gap = max(0.0, float(suite.get("chapter_gap") or 0))
     gaps = [_gap_after(len(chapters), index, gap) for index in range(len(chapters))]
     lengths = [float(chapter["length"]) for chapter in chapters]
-    original, instrumental, _manifest = _concat_audio(chapters, lengths, gaps, output, log)
+    original, instrumental, _manifest = _concat_audio(
+        chapters, lengths, gaps, output, log, instrumental_only=instrumental_only
+    )
 
     cover_text = str(suite.get("cover_image") or "").strip()
     cover = Path(cover_text).expanduser() if cover_text else None
@@ -483,13 +569,15 @@ def compile_suite(
         chapter_cards.append(card)
         audio_start += length + gap_after
 
-    lines = normalize_edited_lines(lines)
+    if lines:
+        lines = normalize_edited_lines(lines)
     presentation = normalize_presentation(suite.get("presentation"))
     typography = normalize_typography(suite.get("typography"))
     waveform = normalize_waveform(suite.get("waveform"))
     overlay_effects = normalize_overlay_effects(suite.get("overlay_effects"))
     prepared = {
         "kind": SUITE_KIND,
+        "instrumental_only": instrumental_only,
         "title": str(suite.get("title") or ""),
         "artist": str(suite.get("artist") or ""),
         "cover_line": str(suite.get("cover_line") or ""),
@@ -558,6 +646,57 @@ def render_suite_job(
     )
     prepared["chapter_cards"] = cards
     output = Path(prepared["output_dir"]).expanduser()
+    instrumental_only = bool(prepared.get("instrumental_only"))
+    if instrumental_only:
+        single_name = unique_single_export_name(
+            output, safe_title(prepared["title"]), export_format, prepared["output_profile"]
+        )
+        log(f"Xuất tổ khúc không lời vào {output} — {single_name}")
+        result = render_videos(
+            lines=prepared["lines"],
+            title=prepared["title"],
+            artist=prepared["artist"],
+            cover_line=prepared["cover_line"],
+            cover_photo=Path(prepared["cover_image"]),
+            background_images=[Path(path) for path in prepared["background_images"]],
+            original_audio=Path(prepared["original_audio"]),
+            instrumental_audio=Path(prepared["instrumental_audio"]),
+            output_dir=output,
+            vocal_name="",
+            instrumental_name="",
+            cover_duration=float(prepared["cover_duration"]),
+            image_duration=float(prepared["image_duration"]),
+            background_effects=prepared.get("background_effects") or [],
+            overlay_effects=prepared.get("overlay_effects") or [],
+            waveform=prepared.get("waveform") or {},
+            presentation=prepared.get("presentation") or {},
+            typography=prepared.get("typography") or {},
+            output_profile=prepared["output_profile"],
+            background=None,
+            rebuild_background=rebuild_background,
+            progress=progress,
+            log=log,
+            background_timeline=prepared.get("background_timeline"),
+            chapters=prepared.get("chapters"),
+            chapter_cards=prepared.get("chapter_cards"),
+            chapter_card_style=prepared.get("chapter_card_style"),
+            single_output=True,
+            single_name=single_name,
+        )
+        outputs = {
+            "directory": str(output),
+            "single": str(result.single or result.vocal),
+            # Keep the publish queue working: a single instrumental video can be
+            # uploaded under the existing "không lời" role.
+            "instrumental": str(result.single or result.vocal),
+            "format": export_format,
+            "project": str(path),
+            "background": str(result.background.path),
+        }
+        _save_suite_outputs(path, outputs, result.background.to_project())
+        log("Xong video tổ khúc không lời.")
+        return outputs
+
     vocal_name, instrumental_name = unique_export_names(
         output, safe_title(prepared["title"]), export_format, prepared["output_profile"]
     )
