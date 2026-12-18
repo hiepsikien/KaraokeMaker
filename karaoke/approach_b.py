@@ -133,6 +133,55 @@ def _trusted_windows(gemini_lines: list[dict]) -> list[dict]:
     return [line for line in gemini_lines if not _window_is_implausible(line)]
 
 
+def _uncovered_run(
+    whisper_words: list[dict],
+    gemini_lines: list[dict],
+    *,
+    min_seconds: float = 6.0,
+    min_words: int = 5,
+) -> bool:
+    """True when Whisper hears a sustained region that no Gemini line covers.
+
+    Global word coverage can still look healthy when Gemini loses its place
+    and shifts one block 30-50s late: the shifted windows cover other singing
+    while the real region is left completely uncovered. Look for a contiguous
+    uncovered run instead of averaging over the whole song.
+    """
+    if not whisper_words or not gemini_lines:
+        return False
+    windows = [
+        (float(line["start"]) - 1.0, float(line["end"]) + 1.0)
+        for line in gemini_lines
+    ]
+    run_start: float | None = None
+    run_end = 0.0
+    run_count = 0
+    for word in sorted(whisper_words, key=lambda item: float(item["start"])):
+        start = float(word["start"])
+        end = float(word["end"])
+        mid = (start + end) / 2.0
+        if any(left <= mid <= right for left, right in windows):
+            if (
+                run_start is not None
+                and run_end - run_start >= min_seconds
+                and run_count >= min_words
+            ):
+                return True
+            run_start = None
+            run_end = 0.0
+            run_count = 0
+            continue
+        if run_start is None:
+            run_start = start
+        run_end = max(run_end, end)
+        run_count += 1
+    return (
+        run_start is not None
+        and run_end - run_start >= min_seconds
+        and run_count >= min_words
+    )
+
+
 def _needs_chunk(
     gemini_lines: list[dict],
     whisper_words: list[dict],
@@ -160,6 +209,7 @@ def _needs_chunk(
         or (line_ratio < 0.8 and word_cov < 0.75)
         or late_start
         or word_cov < 0.55
+        or _uncovered_run(whisper_words, trusted)
     )
 
 

@@ -253,6 +253,41 @@ class ApproachBTests(unittest.TestCase):
         # 100% word coverage and refused to chunk.
         self.assertTrue(_needs_chunk(gemini, whisper, references, 300.0))
 
+    def test_shifted_block_with_healthy_global_coverage_triggers_chunk(self):
+        # Bản Điều Trần shape: Gemini returned every line with plausible
+        # windows, but shifted a whole block ~40s late. Global word coverage
+        # was ~80%, yet the real 72-112s singing region had no window at all.
+        references = [f"câu một hai ba bốn năm {index}" for index in range(20)]
+        whisper = [
+            {"text": f"w{index}", "start": float(index), "end": float(index) + 0.8}
+            for index in range(100)
+        ]
+        gemini = []
+        for index in range(10):
+            gemini.append(
+                {
+                    "text": "câu một hai ba bốn năm",
+                    "start": float(index * 3),
+                    "end": float(index * 3) + 2.8,
+                    "status": "matched",
+                    "confidence": 0.9,
+                }
+            )
+        for index in range(10):
+            gemini.append(
+                {
+                    "text": "câu một hai ba bốn năm",
+                    "start": 50.0 + float(index * 5),
+                    "end": 50.0 + float(index * 5) + 4.8,
+                    "status": "matched",
+                    "confidence": 0.9,
+                }
+            )
+        from karaoke.approach_b import _window_coverage
+
+        self.assertGreater(_window_coverage(whisper, gemini), 0.75)
+        self.assertTrue(_needs_chunk(gemini, whisper, references, 100.0))
+
     def test_gemini_failure_falls_back_to_whisper(self):
         with tempfile.TemporaryDirectory() as folder:
             vocal = Path(folder) / "vocal.wav"
