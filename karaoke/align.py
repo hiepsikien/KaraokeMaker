@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import math
 import threading
 import unicodedata
@@ -11,7 +12,7 @@ from pathlib import Path
 import numpy as np
 
 from karaoke.lyrics import extract_sung_lines, normalize_token
-from karaoke.media import MediaError, is_pcm16_wav, pcm16_wav, probe_duration
+from karaoke.media import MediaError, is_pcm16_wav, normalize_translation_text, pcm16_wav, probe_duration
 from karaoke.voiced import clip_for_whisper, voiced_spans
 from karaoke.whisper_backend import load_whisper_model
 
@@ -81,12 +82,54 @@ def _line_from_words(
 
 
 def _carry_line(source: dict, words: list[dict]) -> dict:
-    return _line_from_words(
+    line = _line_from_words(
         source["text"],
         words,
         uncertain=bool(source.get("uncertain")),
         supplemented=bool(source.get("supplemented")),
     )
+    for key, value in source.items():
+        if key in {"text", "start", "end", "words"}:
+            continue
+        line[key] = copy.deepcopy(value)
+    return line
+
+
+def _translation_key(text: str) -> str:
+    tokens = str(text or "").split()
+    return " ".join(_fold_token(token).replace("đ", "d") for token in tokens)
+
+
+def carry_translations(old_lines: list[dict], new_lines: list[dict]) -> list[dict]:
+    """Copy translations from old lines to new lines matched by folded text.
+
+    Repeated lines are consumed in occurrence order. A new line whose text did
+    not exist before is left without a translation instead of inheriting a
+    mismatched one.
+    """
+    buckets: dict[str, list[str]] = {}
+    for line in old_lines or []:
+        if not isinstance(line, dict):
+            continue
+        key = _translation_key(line.get("text", ""))
+        buckets.setdefault(key, []).append(
+            normalize_translation_text(line.get("translation_en", ""))
+        )
+    cursor: dict[str, int] = {}
+    result: list[dict] = []
+    for line in new_lines or []:
+        item = copy.deepcopy(line)
+        key = _translation_key(item.get("text", ""))
+        index = cursor.get(key, 0)
+        values = buckets.get(key, [])
+        translation = values[index] if index < len(values) else ""
+        cursor[key] = index + 1
+        if translation:
+            item["translation_en"] = translation
+        else:
+            item.pop("translation_en", None)
+        result.append(item)
+    return result
 
 
 _GAP_LIMIT = 1.5

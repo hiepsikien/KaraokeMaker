@@ -307,16 +307,33 @@ class SuiteCompileTests(unittest.TestCase):
         self.assertEqual(normal.count("afade=t=out"), 3)
 
     def test_instrumental_only_parses_string_flags(self) -> None:
-        false_project = project_from_fields(
-            {"kind": "suite", "instrumental_only": "false", "title": "A"},
+        karaoke = project_from_fields(
+            {
+                "kind": "suite",
+                "instrumental_only": "false",
+                "title": "A",
+                "chapters": [{"id": "ch01", "project": "a.karaoke.json"}],
+            },
             status="draft",
         )
-        true_project = project_from_fields(
-            {"kind": "suite", "instrumental_only": "true", "title": "B"},
+        instrumental = project_from_fields(
+            {
+                "kind": "suite",
+                "instrumental_only": "true",
+                "title": "B",
+                "chapters": [{"id": "ch01", "audio": "b.wav"}],
+            },
             status="draft",
         )
-        self.assertFalse(false_project["instrumental_only"])
-        self.assertTrue(true_project["instrumental_only"])
+        empty = project_from_fields(
+            {"kind": "suite", "instrumental_only": "true", "title": "C"},
+            status="draft",
+        )
+        self.assertFalse(karaoke["instrumental_only"])
+        self.assertTrue(karaoke["chapters"][0]["has_lyrics"])
+        self.assertTrue(instrumental["instrumental_only"])
+        self.assertFalse(instrumental["chapters"][0]["has_lyrics"])
+        self.assertFalse(empty["instrumental_only"])
 
     def test_audio_hash_separates_karaoke_and_instrumental_modes(self) -> None:
         from karaoke.suite import _audio_hash

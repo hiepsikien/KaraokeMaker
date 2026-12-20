@@ -76,6 +76,8 @@ DEFAULT_TYPOGRAPHY: dict[str, Any] = {
     "shadow": True,
     "stroke": 0,
     "row_gap": None,
+    "translation_size": None,
+    "translation_color": "#e8e0d2",
 }
 
 DEFAULT_WAVEFORM: dict[str, Any] = {
@@ -258,6 +260,10 @@ def normalize_typography(payload: Any) -> dict[str, Any]:
         "shadow": _bool(data.get("shadow"), True),
         "stroke": _int(data.get("stroke"), 0, 0, 12),
         "row_gap": row_gap,
+        "translation_size": _optional_size(data.get("translation_size"), 12, 160),
+        "translation_color": _color(
+            data.get("translation_color"), DEFAULT_TYPOGRAPHY["translation_color"]
+        ),
     }
 
 

@@ -139,29 +139,53 @@ def _normalize_kind(value: Any) -> str:
     return text if text in PROJECT_KINDS else "song"
 
 
-def _normalize_chapter(value: Any, index: int = 0) -> dict:
+def _normalize_chapter(
+    value: Any,
+    index: int = 0,
+    *,
+    legacy_instrumental_only: bool = False,
+) -> dict:
     data = value if isinstance(value, dict) else {}
     identifier = " ".join(str(data.get("id") or f"ch{index + 1:02d}").split())[:80]
+    project = str(data.get("project") or "").strip()
+    has_lyrics_raw = data.get("has_lyrics")
+    if has_lyrics_raw is not None:
+        # Explicit values always win over the legacy suite-level flag.
+        has_lyrics = _bool_value(has_lyrics_raw)
+    elif legacy_instrumental_only:
+        # Old instrumental-only suites rendered every chapter from its audio
+        # file even if a stray project path was still stored on the chapter.
+        has_lyrics = False
+    else:
+        has_lyrics = bool(project)
     return {
         "id": identifier or f"ch{index + 1:02d}",
         "label": " ".join(str(data.get("label") or "").split())[:80],
         "title": " ".join(str(data.get("title") or "").split())[:200],
         "image": str(data.get("image") or "").strip(),
-        "project": str(data.get("project") or "").strip(),
+        "has_lyrics": has_lyrics,
+        "project": project,
         # An audio-only chapter needs no project, lyrics or vocal stem.
         "audio": str(data.get("audio") or "").strip(),
     }
 
 
-def _chapters_list(value: Any) -> list[dict]:
+def _chapters_list(value: Any, *, legacy_instrumental_only: bool = False) -> list[dict]:
     if not isinstance(value, list):
         return []
-    chapters = [
-        _normalize_chapter(item, index)
+    return [
+        _normalize_chapter(
+            item,
+            index,
+            legacy_instrumental_only=legacy_instrumental_only,
+        )
         for index, item in enumerate(value)
         if isinstance(item, dict)
     ]
-    return chapters
+
+
+def _suite_instrumental_only(chapters: list[dict]) -> bool:
+    return bool(chapters) and not any(bool(chapter.get("has_lyrics")) for chapter in chapters)
 
 
 def empty_project() -> dict:
@@ -233,9 +257,11 @@ def restore_from_payload(payload: dict) -> dict:
 
 def project_from_fields(payload: dict, *, lines: list[dict] | None = None, status: str = "draft") -> dict:
     project = empty_project()
-    project["kind"] = _normalize_kind(payload.get("kind"))
+    kind = _normalize_kind(payload.get("kind"))
+    project["kind"] = kind
     project["parent_suite"] = str(payload.get("parent_suite") or "").strip()
-    project["instrumental_only"] = _bool_value(payload.get("instrumental_only"))
+    legacy_instrumental_only = _bool_value(payload.get("instrumental_only"))
+    project["instrumental_only"] = legacy_instrumental_only
     project["title"] = _optional_str(payload.get("title"))
     project["artist"] = _optional_str(payload.get("artist"))
     project["cover_line"] = _optional_str(payload.get("cover_line"))
@@ -262,7 +288,14 @@ def project_from_fields(payload: dict, *, lines: list[dict] | None = None, statu
         raise JobError("Thời lượng phải là số giây.") from error
     project["chapter_gap"] = max(0.0, min(30.0, project["chapter_gap"]))
     project["chapter_card"] = normalize_card_style(payload.get("chapter_card"))
-    project["chapters"] = _chapters_list(payload.get("chapters"))
+    project["chapters"] = _chapters_list(
+        payload.get("chapters"),
+        legacy_instrumental_only=legacy_instrumental_only,
+    )
+    if kind == "suite":
+        # Derive the legacy suite-level flag from per-chapter data; never trust
+        # a stale client value once chapters exist.
+        project["instrumental_only"] = _suite_instrumental_only(project["chapters"])
     project["language"] = str(payload.get("language") or "vi").strip() or "vi"
     from karaoke.pipeline import align_options
 
@@ -287,11 +320,20 @@ def project_from_fields(payload: dict, *, lines: list[dict] | None = None, statu
 
 
 def public_project(project: dict, path: Path | None = None) -> dict:
+    kind = _normalize_kind(project.get("kind"))
+    legacy_instrumental_only = _bool_value(project.get("instrumental_only"))
+    chapters = _chapters_list(
+        project.get("chapters"),
+        legacy_instrumental_only=legacy_instrumental_only,
+    )
+    instrumental_only = (
+        _suite_instrumental_only(chapters) if kind == "suite" else legacy_instrumental_only
+    )
     data = {
         "version": int(project.get("version") or PROJECT_VERSION),
-        "kind": _normalize_kind(project.get("kind")),
+        "kind": kind,
         "parent_suite": str(project.get("parent_suite") or "").strip(),
-        "instrumental_only": bool(project.get("instrumental_only", False)),
+        "instrumental_only": instrumental_only,
         "status": project.get("status") or "draft",
         "title": project.get("title") or "",
         "artist": project.get("artist") or "",
@@ -318,7 +360,7 @@ def public_project(project: dict, path: Path | None = None) -> dict:
         "image_duration": float(project.get("image_duration") or 8),
         "chapter_gap": float(project.get("chapter_gap") or 0),
         "chapter_card": normalize_card_style(project.get("chapter_card")),
-        "chapters": _chapters_list(project.get("chapters")),
+        "chapters": chapters,
         "language": project.get("language") or "vi",
         "model_name": project.get("model_name") or "small",
         "device": project.get("device") or "cpu",
@@ -545,7 +587,10 @@ def prepared_from_project(project: dict) -> dict:
         "image_duration": float(project.get("image_duration") or 8),
         "chapter_gap": float(project.get("chapter_gap") or 0),
         "chapter_card": normalize_card_style(project.get("chapter_card")),
-        "chapters": _chapters_list(project.get("chapters")),
+        "chapters": _chapters_list(
+            project.get("chapters"),
+            legacy_instrumental_only=_bool_value(project.get("instrumental_only")),
+        ),
         "language": project.get("language") or "vi",
         "model_name": project.get("model_name") or "small",
         "device": project.get("device") or "cpu",

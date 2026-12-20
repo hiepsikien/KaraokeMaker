@@ -3,25 +3,40 @@ from __future__ import annotations
 import math
 import subprocess
 import threading
+from functools import lru_cache
 from pathlib import Path
 
 from PIL import Image, ImageDraw
 
+from karaoke.cues import (
+    COUNTDOWN,
+    LONG_GAP,
+    display_end as _display_end,
+    display_start as _display_start,
+)
 from karaoke.media import MediaError, load_font, probe_channels
-from karaoke.chapter_cards import band_height as chapter_band_height, draw_subtitle
+from karaoke.chapter_cards import (
+    band_height as chapter_band_height,
+    draw_subtitle,
+    normalize_card_style as normalize_chapter_style,
+    subtitle_layout as chapter_subtitle_layout,
+    subtitle_text as chapter_subtitle_text,
+)
 from karaoke.presentation import interlude_ranges, normalize_presentation, normalize_typography
 from karaoke.profiles import RenderProfile, get_profile
 
 TEXT_FPS = 12
-# Keep these in sync with web/src/lib/cue.ts (LONG_GAP_SECONDS, COUNTDOWN_SECONDS).
-LONG_GAP = 8.0
-COUNTDOWN = 5.0
 # One shared font size; long lines wrap to as many rows as the strip fits.
 LYRIC_FONT_SIZE = 56
 MAX_LYRIC_WIDTH = 1700
 LYRIC_ROW_GAP = 10
 TEXT_PADDING_X = 4
 BAR_PADDING_Y = 36
+TRANSLATION_COLOR = (232, 224, 210, 255)
+TRANSLATION_RATIO = 0.62
+TRANSLATION_MAX_ROWS = 2
+TRANSLATION_HARD_MIN_SIZE = 6
+BOTTOM_SUBTITLE_MARGIN = 24
 
 
 def _run(command: list[str], log) -> None:
@@ -141,6 +156,116 @@ def _fit_lyric_font_size(
     return size
 
 
+def _translation_min_size(vietnamese_size: int) -> int:
+    """Profile-aware minimum for the static English subtitle size."""
+    return max(8, min(20, int(round(int(vietnamese_size) * 0.45))))
+
+
+def _break_long_line(text: str, font, max_width: float) -> list[str]:
+    if font.getlength(text) <= max_width:
+        return [text]
+    pieces: list[str] = []
+    remaining = text
+    while remaining:
+        if font.getlength(remaining) <= max_width:
+            pieces.append(remaining)
+            break
+        low, high = 1, len(remaining)
+        while low < high:
+            middle = (low + high + 1) // 2
+            if font.getlength(remaining[:middle]) <= max_width:
+                low = middle
+            else:
+                high = middle - 1
+        split = max(1, low)
+        pieces.append(remaining[:split])
+        remaining = remaining[split:]
+    return pieces
+
+
+def _wrap_plain_text(text: str, font, max_width: float) -> list[str]:
+    words = str(text or "").split()
+    if not words:
+        return []
+    rows: list[str] = []
+    current = ""
+    for word in words:
+        candidate = word if not current else f"{current} {word}"
+        if not current or font.getlength(candidate) <= max_width:
+            current = candidate
+        else:
+            rows.append(current)
+            current = word
+    if current:
+        rows.append(current)
+    result: list[str] = []
+    for row in rows:
+        result.extend(_break_long_line(row, font, max_width))
+    return result
+
+
+def _fit_translation_layout(
+    text: str,
+    profile: RenderProfile,
+    *,
+    vietnamese_size: int,
+    max_height: float,
+    row_gap: int,
+    stroke: int,
+    base_size: int | None = None,
+) -> dict:
+    """Fit a static English line to at most two rows inside ``max_height``."""
+    max_width = _available_lyric_width(profile)
+    if base_size is not None and int(base_size) > 0:
+        size = max(TRANSLATION_HARD_MIN_SIZE, int(base_size))
+    else:
+        minimum = _translation_min_size(vietnamese_size)
+        size = max(minimum, int(round(int(vietnamese_size) * TRANSLATION_RATIO)))
+    english_gap = max(0, min(int(row_gap), 4))
+    while True:
+        font = load_font(size)
+        rows = _wrap_plain_text(text, font, max_width)
+        if not rows:
+            rows = [""]
+        truncated = False
+        if len(rows) > TRANSLATION_MAX_ROWS:
+            rows = rows[:TRANSLATION_MAX_ROWS]
+            last = rows[-1].rstrip()
+            candidate = f"{last}…" if last else "…"
+            while font.getlength(candidate) > max_width and len(candidate) > 1:
+                candidate = f"{candidate[:-2]}…" if len(candidate) > 2 else "…"
+            rows[-1] = candidate
+            truncated = True
+        ascent, descent = font.getmetrics()
+        row_height = ascent + descent + 8
+        height = (
+            row_height * len(rows)
+            + english_gap * max(0, len(rows) - 1)
+            + stroke * 2
+        )
+        fits = not truncated and height <= max_height
+        if fits or size <= TRANSLATION_HARD_MIN_SIZE:
+            break
+        next_size = max(TRANSLATION_HARD_MIN_SIZE, int(round(size * 0.9)))
+        if next_size >= size:
+            next_size = size - 1
+        size = next_size
+    widths = [float(font.getlength(row)) for row in rows]
+    widest = max(widths) if widths else 0.0
+    image_height = max(1, int(height))
+    limit = int(math.floor(max_height)) if max_height > 0 else 1
+    image_height = max(1, min(image_height, max(1, limit)))
+    return {
+        "font": font,
+        "rows": rows,
+        "row_height": row_height,
+        "row_gap": english_gap,
+        "widths": widths,
+        "height": image_height,
+        "width": max(1, int(widest + TEXT_PADDING_X + stroke * 2)),
+    }
+
+
 def _render_text_pair(
     line: dict,
     profile: RenderProfile | None = None,
@@ -151,6 +276,9 @@ def _render_text_pair(
     row_gap: int | None = None,
     shadow: bool = True,
     stroke: int = 0,
+    translation_size: int | None = None,
+    translation_color: tuple[int, int, int, int] = TRANSLATION_COLOR,
+    reserved_bottom: int = 0,
 ):
     profile = profile or get_profile(None)
     gap = profile.lyric_row_gap if row_gap is None else max(0, int(row_gap))
@@ -222,7 +350,7 @@ def _render_text_pair(
             }
             x += width + space
 
-    return {
+    result = {
         "white": white,
         "gold": gold,
         "boxes": boxes,
@@ -232,36 +360,58 @@ def _render_text_pair(
         "end": line["end"],
         "words": words,
     }
-
-
-def _display_start(
-    layouts: list[dict],
-    index: int,
-    chapter_starts: set[int] | None = None,
-) -> float:
-    """Show the next line the moment the previous note finishes. Long gaps stay blank."""
-    layout = layouts[index]
-    if chapter_starts and index in chapter_starts:
-        return layout["start"]
-    previous_end = layouts[index - 1]["end"] if index else 0.0
-    if index == 0 or layout["start"] - previous_end >= LONG_GAP:
-        return layout["start"]
-    return previous_end
-
-
-def _display_end(
-    layouts: list[dict],
-    index: int,
-    chapter_starts: set[int] | None = None,
-) -> float:
-    layout = layouts[index]
-    if index + 1 >= len(layouts):
-        return layout["end"] + 0.7
-    if chapter_starts and index + 1 in chapter_starts:
-        return min(layout["end"] + 0.2, layouts[index + 1]["start"])
-    if layouts[index + 1]["start"] - layout["end"] >= LONG_GAP:
-        return layout["end"] + 0.2
-    return min(layout["end"], _display_start(layouts, index + 1, chapter_starts))
+    translation_text = " ".join(str(line.get("translation_en") or "").split())
+    if translation_text:
+        strip_height = profile.strip_rect[3]
+        vietnamese_size = int(getattr(font, "size", 0) or font_size or profile.lyric_font_size)
+        gap_between = max(4, min(12, int(round(vietnamese_size * 0.14))))
+        available = (
+            strip_height
+            - BAR_PADDING_Y
+            - max(0, int(reserved_bottom))
+            - image_height
+            - gap_between
+        )
+        fitted = _fit_translation_layout(
+            translation_text,
+            profile,
+            vietnamese_size=vietnamese_size,
+            max_height=max(1.0, float(available)),
+            row_gap=gap,
+            stroke=stroke,
+            base_size=translation_size,
+        )
+        translation = Image.new(
+            "RGBA", (fitted["width"], fitted["height"]), (0, 0, 0, 0)
+        )
+        translation_draw = ImageDraw.Draw(translation)
+        translation_font = fitted["font"]
+        row_height_en = float(fitted["row_height"])
+        en_gap = float(fitted["row_gap"])
+        fill = translation_color or TRANSLATION_COLOR
+        for row_index, row_text in enumerate(fitted["rows"]):
+            row_y = stroke + row_index * (row_height_en + en_gap)
+            row_width = fitted["widths"][row_index]
+            row_x = max(float(stroke), (translation.width - row_width) / 2.0)
+            text_y = row_y + 4
+            if shadow:
+                translation_draw.text(
+                    (row_x + 2, text_y + 3),
+                    row_text,
+                    font=translation_font,
+                    fill=(0, 0, 0, 190),
+                )
+            translation_draw.text(
+                (row_x, text_y),
+                row_text,
+                font=translation_font,
+                fill=fill,
+                stroke_width=stroke,
+                stroke_fill=(0, 0, 0, 170) if stroke else None,
+            )
+        result["translation"] = translation
+        result["translation_gap"] = gap_between
+    return result
 
 
 def cue_at(
@@ -293,6 +443,37 @@ def _chapter_at(chapters: list[dict] | None, song_time: float) -> dict | None:
     return None
 
 
+@lru_cache(maxsize=64)
+def _bottom_subtitle_reserve_cached(
+    text: str,
+    style_key: tuple,
+    profile: RenderProfile,
+    band: int,
+) -> int:
+    style = normalize_chapter_style(dict(style_key))
+    layout = chapter_subtitle_layout(text, style, profile, band=band)
+    return int(math.ceil(float(layout["block_height"]))) + BOTTOM_SUBTITLE_MARGIN
+
+
+def _bottom_subtitle_reserve(
+    chapter: dict | None,
+    chapter_style: dict | None,
+    profile: RenderProfile,
+    band: int,
+) -> int:
+    """Vertical space reserved above a persistent bottom-left chapter subtitle."""
+    if not isinstance(chapter, dict):
+        return 0
+    style = normalize_chapter_style(chapter_style or {})
+    if style["rest_position"] != "bottom_left":
+        return 0
+    text = str(chapter.get("subtitle") or "").strip() or chapter_subtitle_text(chapter, style)
+    if not text:
+        return 0
+    style_key = tuple(sorted((key, str(value)) for key, value in style.items()))
+    return _bottom_subtitle_reserve_cached(text, style_key, profile, band)
+
+
 def _word_fill(word: dict, song_time: float) -> float:
     start = float(word["start"])
     end = max(float(word["end"]), start + 0.05)
@@ -310,6 +491,8 @@ def _draw_strip(
     *,
     bar_color: tuple[int, int, int, int] = (8, 6, 4, 196),
     y_offset: int = 0,
+    include_translation: bool = True,
+    reserved_bottom: int = 0,
 ) -> Image.Image:
     profile = profile or get_profile(None)
     width = profile.width
@@ -320,15 +503,37 @@ def _draw_strip(
     usable = max(1, width - safe_left - safe_right)
     strip = Image.new("RGBA", (width, canvas_height), (0, 0, 0, 0))
     text = layout["white"]
-    bar_width = min(usable, text.width + 56)
-    bar_height = text.height + BAR_PADDING_Y
-    bar = Image.new("RGBA", (bar_width, bar_height), bar_color)
-    bar_x = safe_left + max(0, (usable - bar_width) // 2)
-    bar_y = max(0, int(y_offset)) + (strip_height - bar_height) // 2
-    strip.alpha_composite(bar, (bar_x, bar_y))
-    text_x = safe_left + max(0, (usable - text.width) // 2)
-    text_y = max(0, int(y_offset)) + (strip_height - text.height) // 2
-    strip.alpha_composite(layout["white"], (text_x, text_y))
+    top_offset = max(0, int(y_offset))
+    translation = layout.get("translation") if include_translation else None
+    if translation is None:
+        bar_width = min(usable, text.width + 56)
+        bar_height = text.height + BAR_PADDING_Y
+        bar = Image.new("RGBA", (bar_width, bar_height), bar_color)
+        bar_x = safe_left + max(0, (usable - bar_width) // 2)
+        bar_y = top_offset + (strip_height - bar_height) // 2
+        strip.alpha_composite(bar, (bar_x, bar_y))
+        text_x = safe_left + max(0, (usable - text.width) // 2)
+        text_y = top_offset + (strip_height - text.height) // 2
+        strip.alpha_composite(text, (text_x, text_y))
+    else:
+        gap_between = max(0, int(layout.get("translation_gap") or 0))
+        content_height = text.height + gap_between + translation.height
+        bar_width = min(usable, max(text.width, translation.width) + 56)
+        bar_height = min(strip_height, content_height + BAR_PADDING_Y)
+        reserve = max(0, int(reserved_bottom or 0))
+        usable_height = max(1, strip_height - reserve)
+        region_height = usable_height if bar_height <= usable_height else strip_height
+        bar_x = safe_left + max(0, (usable - bar_width) // 2)
+        bar_y = top_offset + max(0, (region_height - bar_height) // 2)
+        bar = Image.new("RGBA", (bar_width, bar_height), bar_color)
+        strip.alpha_composite(bar, (bar_x, bar_y))
+        content_top = top_offset + max(0, (region_height - content_height) // 2)
+        text_x = safe_left + max(0, (usable - text.width) // 2)
+        text_y = content_top
+        strip.alpha_composite(text, (text_x, text_y))
+        translation_x = safe_left + max(0, (usable - translation.width) // 2)
+        translation_y = content_top + text.height + gap_between
+        strip.alpha_composite(translation, (translation_x, translation_y))
     boxes = layout.get("boxes") or []
     for index, word in enumerate(layout["words"]):
         fill = _word_fill(word, song_time)
@@ -358,7 +563,14 @@ def _draw_countdown(
     y_offset: int = 0,
 ) -> Image.Image:
     profile = profile or get_profile(None)
-    strip = _draw_strip(layout, layout["start"] - 1, profile, bar_color=bar_color, y_offset=y_offset)
+    strip = _draw_strip(
+        layout,
+        layout["start"] - 1,
+        profile,
+        bar_color=bar_color,
+        y_offset=y_offset,
+        include_translation=False,
+    )
     font = load_font(72)
     digit = str(number)
     draw = ImageDraw.Draw(strip)
@@ -429,10 +641,26 @@ def _frame_at(
     profile = profile or get_profile(None)
     if song_time < 0:
         return blank
+    chapter = _chapter_at(chapters, song_time)
+    subtitle_visible = bool(
+        chapter is not None
+        and song_time >= float(chapter.get("subtitle_start") or 0)
+        and float(chapter.get("subtitle_start") or 0) > 0
+    )
+    reserved_bottom = (
+        _bottom_subtitle_reserve(chapter, chapter_style, profile, band)
+        if subtitle_visible
+        else 0
+    )
     mode, layout, number = cue_at(layouts, song_time, chapter_starts)
     if mode == "sing" and layout is not None:
         frame = _draw_strip(
-            layout, song_time, profile, bar_color=bar_color, y_offset=band
+            layout,
+            song_time,
+            profile,
+            bar_color=bar_color,
+            y_offset=band,
+            reserved_bottom=reserved_bottom,
         )
     elif mode == "countdown" and layout is not None:
         frame = _draw_countdown(
@@ -468,12 +696,7 @@ def _frame_at(
                 break
         if frame is None:
             frame = blank
-    chapter = _chapter_at(chapters, song_time)
-    if (
-        chapter is not None
-        and song_time >= float(chapter.get("subtitle_start") or 0)
-        and float(chapter.get("subtitle_start") or 0) > 0
-    ):
+    if subtitle_visible and chapter is not None:
         frame = frame.copy()
         draw_subtitle(frame, chapter, chapter_style, profile, band=band)
     return frame
@@ -529,6 +752,14 @@ def _overlay_text(
     strip_top = profile.strip_rect[1]
     band = chapter_band_height(chapter_card_style or {})
     canvas_height = strip_height + band
+    translation_color = _rgba(typo["translation_color"], TRANSLATION_COLOR)
+    reserved_bottom = 0
+    if chapters:
+        for chapter in chapters:
+            reserved_bottom = max(
+                reserved_bottom,
+                _bottom_subtitle_reserve(chapter, chapter_card_style, profile, band),
+            )
     groups: dict[str, list[dict]] = {}
     for line in lines:
         groups.setdefault(str(line.get("chapter_id") or ""), []).append(line)
@@ -558,6 +789,9 @@ def _overlay_text(
             row_gap=typo.get("row_gap"),
             shadow=bool(typo.get("shadow", True)),
             stroke=int(typo.get("stroke") or 0),
+            translation_size=typo.get("translation_size"),
+            translation_color=translation_color,
+            reserved_bottom=reserved_bottom,
         )
         for line in lines
     ]
