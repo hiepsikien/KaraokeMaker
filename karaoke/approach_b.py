@@ -110,26 +110,164 @@ def _region_has_missing_lyrics(
     ) >= 0.2
 
 
+def _window_limit(line: dict) -> float:
+    """Longest plausible window for one lyric line.
+
+    Gemini sometimes loses its place on a long song and returns one 40–50s
+    window for a short line. That window swallows several other lines, and
+    counting its words as "covered" hides the dropped verse from the coverage
+    check. 2.5s per word with a 12s floor still allows a slow, held ballad line.
+    """
+    words = max(1, len(str(line.get("text") or "").split()))
+    return max(12.0, 2.5 * words + 4.0)
+
+
+def _window_is_implausible(line: dict) -> bool:
+    if str(line.get("status") or "matched") not in {"matched", "repeat"}:
+        return False
+    try:
+        start = float(line.get("start"))
+        end = float(line.get("end"))
+    except (TypeError, ValueError):
+        return True
+    if end <= start:
+        return True
+    return end - start > _window_limit(line)
+
+
+def _trusted_windows(gemini_lines: list[dict]) -> list[dict]:
+    """Drop mis-timed windows so their span cannot fake lyric coverage."""
+    return [line for line in gemini_lines if not _window_is_implausible(line)]
+
+
+def _is_sung_run(
+    run_start: float | None,
+    run_end: float,
+    run_count: int,
+    min_seconds: float,
+    min_words: int,
+    levels_hop: tuple[list[float], float] | None,
+) -> bool:
+    if run_start is None or run_count < min_words or run_end - run_start < min_seconds:
+        return False
+    if not levels_hop:
+        return True
+    levels, hop = levels_hop
+    if not levels or hop <= 0:
+        return True
+    return (
+        _voiced_ratio(levels, hop, run_start, run_end, _voice_threshold(levels))
+        >= 0.2
+    )
+
+
+def _uncovered_run(
+    whisper_words: list[dict],
+    gemini_lines: list[dict],
+    *,
+    min_seconds: float = 6.0,
+    min_words: int = 5,
+    levels_hop: tuple[list[float], float] | None = None,
+) -> bool:
+    """True when Whisper hears a sustained region that no Gemini line covers.
+
+    Global word coverage can still look healthy when Gemini loses its place
+    and shifts one block 30-50s late: the shifted windows cover other singing
+    while the real region is left completely uncovered. Look for a contiguous
+    uncovered run instead of averaging over the whole song.
+
+    When ``levels_hop`` is given, ignore runs in silent stretches where
+    Whisper tends to hallucinate during instrumental breaks.
+    """
+    if not whisper_words or not gemini_lines:
+        return False
+    windows = [
+        (float(line["start"]) - 1.0, float(line["end"]) + 1.0)
+        for line in gemini_lines
+    ]
+    run_start: float | None = None
+    run_end = 0.0
+    run_count = 0
+    for word in sorted(whisper_words, key=lambda item: float(item["start"])):
+        start = float(word["start"])
+        end = float(word["end"])
+        mid = (start + end) / 2.0
+        if any(left <= mid <= right for left, right in windows):
+            if _is_sung_run(
+                run_start,
+                run_end,
+                run_count,
+                min_seconds,
+                min_words,
+                levels_hop,
+            ):
+                return True
+            run_start = None
+            run_end = 0.0
+            run_count = 0
+            continue
+        if run_start is None:
+            run_start = start
+        run_end = max(run_end, end)
+        run_count += 1
+    return _is_sung_run(
+        run_start, run_end, run_count, min_seconds, min_words, levels_hop
+    )
+
+
+def _chunk_reason(
+    gemini_lines: list[dict],
+    whisper_words: list[dict],
+    references: list[str],
+    duration: float,
+    *,
+    levels_hop: tuple[list[float], float] | None = None,
+) -> str:
+    """Return why a full-song answer should be redone in chunks, or ``""``."""
+    if not gemini_lines:
+        return "Gemini không trả câu nào"
+    trusted = _trusted_windows(gemini_lines)
+    if len(trusted) < len(gemini_lines):
+        return f"{len(gemini_lines) - len(trusted)} cửa sổ thời gian bất thường"
+    first = min(float(item["start"]) for item in trusted)
+    covered = (
+        max(float(item["end"]) for item in trusted) - first
+    ) / max(1.0, duration)
+    line_ratio = len(trusted) / max(1, len(references))
+    late_start = bool(whisper_words) and first > whisper_words[0]["start"] + 8.0
+    word_cov = _window_coverage(whisper_words, trusted)
+    if covered < 0.55:
+        return f"chỉ phủ {covered * 100:.0f}% độ dài bài"
+    if line_ratio < 0.8 and word_cov < 0.75:
+        return (
+            f"chỉ có {len(trusted)}/{len(references)} câu và "
+            f"{word_cov * 100:.0f}% từ Whisper"
+        )
+    if late_start:
+        return "bắt đầu trễ hơn 8 giây"
+    if word_cov < 0.55:
+        return f"chỉ phủ {word_cov * 100:.0f}% từ Whisper"
+    if _uncovered_run(whisper_words, trusted, levels_hop=levels_hop):
+        return "có đoạn hát liên tục không nằm trong cửa sổ nào"
+    return ""
+
+
 def _needs_chunk(
     gemini_lines: list[dict],
     whisper_words: list[dict],
     references: list[str],
     duration: float,
+    *,
+    levels_hop: tuple[list[float], float] | None = None,
 ) -> bool:
-    if not gemini_lines:
-        return True
-    first = min(float(item["start"]) for item in gemini_lines)
-    covered = (
-        max(float(item["end"]) for item in gemini_lines) - first
-    ) / max(1.0, duration)
-    line_ratio = len(gemini_lines) / max(1, len(references))
-    late_start = bool(whisper_words) and first > whisper_words[0]["start"] + 8.0
-    word_cov = _window_coverage(whisper_words, gemini_lines)
-    return (
-        covered < 0.55
-        or (line_ratio < 0.8 and word_cov < 0.75)
-        or late_start
-        or word_cov < 0.55
+    return bool(
+        _chunk_reason(
+            gemini_lines,
+            whisper_words,
+            references,
+            duration,
+            levels_hop=levels_hop,
+        )
     )
 
 
@@ -564,10 +702,15 @@ def align_with_gemini_lines(
     chunks: list[tuple[float, float]] = []
     try:
         if gemini_start is None and gemini_end is None and gemini_lines is not None:
-            if _needs_chunk(gemini_lines, whisper_words, references, duration):
-                log(
-                    "Gemini full-song chưa phủ đủ; chạy lại theo chunk."
-                )
+            reason = _chunk_reason(
+                gemini_lines,
+                whisper_words,
+                references,
+                duration,
+                levels_hop=(levels, hop),
+            )
+            if reason:
+                log(f"Gemini full-song chưa phủ đủ ({reason}); chạy lại theo chunk.")
                 gemini_lines = None
 
         if gemini_lines is None:

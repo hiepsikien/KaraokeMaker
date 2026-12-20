@@ -695,6 +695,50 @@ class BackgroundBuildTests(unittest.TestCase):
         self.assertTrue(result.vocal.is_file())
         self.assertTrue(result.instrumental.is_file())
 
+    def test_render_videos_single_output_has_no_vocal_pair(self):
+        with patch("karaoke.background.get_profile", return_value=self.profile):
+            result = render_videos(
+                lines=[],
+                title="Concerto",
+                artist="Violin: A · Orchestra: B",
+                cover_line="Nhạc sĩ: C",
+                cover_photo=self.image,
+                background_images=[self.image],
+                original_audio=self.audio,
+                instrumental_audio=self.audio,
+                output_dir=self.root,
+                vocal_name="",
+                instrumental_name="",
+                cover_duration=0.2,
+                image_duration=0.5,
+                background_effects=[],
+                output_profile="landscape_1080p",
+                single_output=True,
+                single_name="single.mp4",
+                chapters=[
+                    {
+                        "id": "ch01",
+                        "label": "Chương 1",
+                        "title": "Movement 1",
+                        "start": 0.0,
+                        "end": 1.0,
+                        "subtitle_start": 0.1,
+                        "subtitle_end": 1.0,
+                        "subtitle": "Chương 1 · Movement 1",
+                        "rest_position": "bottom_left",
+                    }
+                ],
+                chapter_card_style={"rest_position": "bottom_left", "subtitle_size": 34},
+                log=lambda _message: None,
+            )
+        self.assertIsNotNone(result.single)
+        self.assertEqual(result.single, result.vocal)
+        self.assertEqual(result.single, result.instrumental)
+        self.assertEqual(result.single.name, "single.mp4")
+        self.assertTrue(result.single.is_file())
+        self.assertFalse((self.root / "vocal.mp4").exists())
+        self.assertFalse((self.root / "inst.mp4").exists())
+
     def test_background_ref_derives_current_and_source_paths(self):
         old_dir = self.root / "old"
         new_dir = self.root / "new"

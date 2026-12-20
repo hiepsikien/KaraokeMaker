@@ -703,7 +703,7 @@ def _overlay_text(
             )
             process.stdin.write(frame.tobytes())
             if index % 96 == 0:
-                log(f"Vẽ chữ karaoke {index + 1}/{frame_count}.")
+                log(f"Vẽ lớp chữ {index + 1}/{frame_count}.")
             if progress is not None and (index % 8 == 0 or index + 1 == frame_count):
                 try:
                     progress(index + 1, frame_count)
