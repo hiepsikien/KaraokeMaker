@@ -28,6 +28,7 @@ from karaoke.chapter_cards import (
 from karaoke.errors import JobError
 from karaoke.media import AUDIO_SUFFIXES, IMAGE_SUFFIXES, MediaError, probe_duration, safe_title
 from karaoke.pipeline import (
+    background_cover_seconds,
     normalize_edited_lines,
     normalize_export_format,
     resolve_export_names,
@@ -118,6 +119,18 @@ def _chapter_project(entry: dict, *, has_lyrics: bool = True) -> tuple[dict, Pat
             f"Project của chương «{entry.get('label') or path.name}» ({_kind_text(has_lyrics)}) không được là tổ khúc."
         )
     return project, source
+
+
+def _optional_chapter_project(entry: dict) -> dict:
+    """Best-effort project read for image fallback on a no-lyrics chapter."""
+    text = str(entry.get("project") or "").strip()
+    if not text:
+        return {}
+    try:
+        project, _source = _chapter_project(entry, has_lyrics=False)
+    except JobError:
+        return {}
+    return project
 
 
 def _chapter_image(entry: dict, project: dict, *, has_lyrics: bool = True) -> Path:
@@ -507,7 +520,9 @@ def validate_suite(suite: dict) -> list[str]:
                 continue
             try:
                 _chapter_length(entry, {}, label, has_lyrics=False)
-                _chapter_image(entry, {}, has_lyrics=False)
+                _chapter_image(
+                    entry, _optional_chapter_project(entry), has_lyrics=False
+                )
             except JobError as error:
                 errors.append(str(error))
                 continue
@@ -601,7 +616,9 @@ def compile_suite(
         has_lyrics = _chapter_has_lyrics(suite, entry)
         if not has_lyrics:
             audio = _chapter_audio(entry, {}, label, has_lyrics=False)
-            image_path = _chapter_image(entry, {}, has_lyrics=False)
+            image_path = _chapter_image(
+                entry, _optional_chapter_project(entry), has_lyrics=False
+            )
             title = (
                 " ".join(str(entry.get("title") or "").split())
                 or Path(audio).stem
@@ -925,7 +942,9 @@ def render_suite_job(
     srt_path = write_translated_srt(
         output / names["srt_name"],
         prepared["lines"],
-        offset=float(prepared.get("cover_duration") or 0.0),
+        offset=background_cover_seconds(
+            background, float(prepared.get("cover_duration") or 0.0)
+        ),
         max_end=max_end,
         log=log,
     )

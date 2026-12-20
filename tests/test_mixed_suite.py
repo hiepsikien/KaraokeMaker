@@ -259,6 +259,40 @@ class MixedSuiteCompileTests(unittest.TestCase):
         # No-lyrics chapter has first_lyric=None, so its title collapses by time.
         self.assertAlmostEqual(prepared["chapters"][1]["subtitle_start"], 3.0)
 
+    def test_no_lyrics_chapter_falls_back_to_project_image(self) -> None:
+        chapter_path, _original, _instrumental, project_image = _chapter_project(self.base, 1)
+        audio = self.base / "interlude.wav"
+        _wav(audio, 2.0)
+        suite = project_from_fields(
+            {
+                "kind": "suite",
+                "title": "Fallback ảnh",
+                "output_dir": str(self.base),
+                "chapters": [
+                    {
+                        "id": "ch01",
+                        "label": "Chương 1",
+                        "title": "Khúc dạo",
+                        "has_lyrics": False,
+                        "project": str(chapter_path),
+                        "audio": str(audio),
+                        "image": "",
+                    }
+                ],
+            },
+            status="draft",
+        )
+        self.assertEqual(validate_suite(suite), [])
+        prepared = compile_suite(suite, output_dir=self.base, log=lambda _message: None)
+        self.assertEqual(
+            Path(prepared["background_images"][0]).resolve(), project_image.resolve()
+        )
+        self.assertEqual(
+            Path(prepared["background_timeline"][0]["image"]).resolve(),
+            project_image.resolve(),
+        )
+        self.assertFalse(prepared["chapters"][0]["has_lyrics"])
+
     def test_mixed_audio_tracks_use_chapter_types(self) -> None:
         chapter_path, original, instrumental, chapter_image = _chapter_project(self.base, 1)
         interlude = self.base / "interlude.wav"
@@ -766,6 +800,46 @@ class RenderSuiteJobTests(unittest.TestCase):
         self.assertTrue(str(args[0]).endswith(".en.srt"))
         loaded, _ = load_suite(str(self.suite_path))
         self.assertEqual(loaded["outputs"]["srt"], outputs["srt"])
+
+    def test_suite_srt_offset_uses_background_cover_frames(self) -> None:
+        lines = [
+            {
+                "text": "Câu 1",
+                "translation_en": "Line one",
+                "start": 0.2,
+                "end": 0.8,
+                "words": [{"text": "Câu 1", "start": 0.2, "end": 0.8}],
+            }
+        ]
+        prepared = self._prepared(has_any_lyrics=True, lines=lines)
+        prepared["cover_duration"] = 0.51
+
+        def fake_render(**kwargs):
+            background = SimpleNamespace(
+                path=self.base / "background.mp4",
+                total_frames=300,
+                cover_frames=16,
+                fps=30,
+                to_project=lambda: {"hash": "bg"},
+            )
+            return SimpleNamespace(
+                vocal=self.base / kwargs["vocal_name"],
+                instrumental=self.base / kwargs["instrumental_name"],
+                single=None,
+                background=background,
+            )
+
+        srt_mock = mock.Mock(side_effect=lambda path, lines, **kwargs: path)
+        with (
+            mock.patch("karaoke.suite.compile_suite", return_value=prepared),
+            mock.patch("karaoke.suite.ensure_chapter_cards", return_value=[]),
+            mock.patch("karaoke.background.render_videos", side_effect=fake_render),
+            fake_srt_module(srt_mock),
+        ):
+            render_suite_job(str(self.suite_path), lambda _message: None)
+        _args, kwargs = srt_mock.call_args
+        self.assertAlmostEqual(kwargs["offset"], 16.0 / 30.0)
+        self.assertAlmostEqual(kwargs["max_end"], 10.0)
 
     def test_no_lyrics_suite_renders_single_video_without_srt(self) -> None:
         prepared = self._prepared(has_any_lyrics=False)

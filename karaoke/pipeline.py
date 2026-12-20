@@ -747,6 +747,27 @@ def write_translated_srt(
         return None
 
 
+def background_cover_seconds(background, fallback: float = 0.0) -> float:
+    """Actual cover duration in the rendered video (frames rounded to fps)."""
+    try:
+        fallback_value = float(fallback or 0.0)
+    except (TypeError, ValueError):
+        fallback_value = 0.0
+    if background is None:
+        return fallback_value
+    cover_frames = getattr(background, "cover_frames", None)
+    if cover_frames is None:
+        return fallback_value
+    try:
+        frames = float(cover_frames)
+        fps = float(getattr(background, "fps", 0) or 0)
+    except (TypeError, ValueError):
+        return fallback_value
+    if frames < 0 or fps <= 0:
+        return fallback_value
+    return frames / fps
+
+
 def _background_max_end(background, fallback_fps: float | None = None) -> float | None:
     if background is None:
         return None
@@ -870,7 +891,9 @@ def render_job(
     srt_path = write_translated_srt(
         output_dir / srt_name,
         lines,
-        offset=float(prepared.get("cover_duration") or 0.0),
+        offset=background_cover_seconds(
+            background, float(prepared.get("cover_duration") or 0.0)
+        ),
         max_end=_background_max_end(background, get_profile(profile_id).fps),
         log=log,
     )

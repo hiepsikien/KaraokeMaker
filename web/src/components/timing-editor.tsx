@@ -455,14 +455,14 @@ export function TimingEditor({
       return;
     }
     const details: string[] = [];
-    if (dirty) details.push("Các thay đổi timing chưa lưu sẽ mất khi ghép chữ lại.");
+    if (dirty) details.push("Các thay đổi chưa lưu (timing/bản dịch) sẽ mất khi ghép chữ lại.");
     if (hasTranslations) {
       details.push(
         "Bản dịch tiếng Anh của câu có lời khớp với câu cũ sẽ được giữ; câu không khớp sẽ mất bản dịch.",
       );
     }
     const ok = await confirm({
-      title: dirty ? "Timing chưa lưu" : "Ghép chữ lại",
+      title: dirty ? "Thay đổi chưa lưu" : "Ghép chữ lại",
       description: details.join(" "),
       confirmLabel: dirty ? "Ghép chữ lại và bỏ thay đổi" : "Ghép chữ lại",
       cancelLabel: dirty ? "Ở lại" : "Huỷ",

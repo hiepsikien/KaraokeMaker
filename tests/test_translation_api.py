@@ -298,6 +298,43 @@ class JobApiTranslationTests(unittest.TestCase):
         self.assertEqual(timing[0]["translation_en"], "One line")
         self.assertEqual(self.record["lines"][0]["translation_en"], "One line")
 
+    def test_timing_endpoint_preserves_line_meta(self) -> None:
+        meta = {
+            "kind": "nlv",
+            "label": "chant",
+            "status": "matched",
+            "confidence": 0.85,
+            "text_similarity": 0.9,
+            "reference_index": 4,
+            "heard_text": "một hai",
+            "occurrence": 2,
+            "supplemented": True,
+            "repeated": False,
+            "chapter_id": "ch02",
+            "chapter_start": True,
+            "uncertain": True,
+        }
+        line = {
+            "text": "một hai",
+            "start": 0,
+            "end": 1,
+            "translation_en": "One two",
+            "words": [
+                {"text": "một", "start": 0, "end": 0.5},
+                {"text": "hai", "start": 0.5, "end": 1},
+            ],
+            **meta,
+        }
+        response = self.client.post(
+            f"/api/jobs/{self.job_id}/timing", json={"lines": [line]}
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        saved = json.loads(Path(response.json()["path"]).read_text(encoding="utf-8"))
+        stored = saved["lines"][0]
+        for key, value in meta.items():
+            self.assertEqual(stored.get(key), value, key)
+        self.assertEqual(stored["translation_en"], "One two")
+
     def test_render_endpoint_keeps_translation_en_through_line_in(self) -> None:
         captured: dict = {}
 
@@ -400,6 +437,32 @@ class RenderJobSrtTests(unittest.TestCase):
         saved, _ = load_project(Path(outputs["project"]))
         self.assertEqual(saved["lines"][0]["translation_en"], "One line")
         self.assertEqual(saved["outputs"]["srt"], outputs["srt"])
+
+    def test_render_job_srt_offset_uses_actual_background_cover_frames(self) -> None:
+        lines = [_line("một", translation_en="One")]
+        prepared, root = self._prepare("odd-cover", lines=lines)
+        prepared["cover_duration"] = 0.51
+        background = SimpleNamespace(
+            path=root / "background.mp4",
+            total_frames=300,
+            cover_frames=16,
+            fps=30,
+            to_project=lambda: {"hash": "bg"},
+        )
+        result = SimpleNamespace(
+            vocal=root / "v.mp4",
+            instrumental=root / "i.mp4",
+            background=background,
+        )
+        srt_mock = mock.Mock(side_effect=lambda path, lines, **kwargs: path)
+        with (
+            mock.patch("karaoke.pipeline.render_videos", return_value=result),
+            fake_module("karaoke.srt", write_english_srt=srt_mock),
+        ):
+            render_job(prepared, lines, lambda _message: None)
+        _args, kwargs = srt_mock.call_args
+        self.assertAlmostEqual(kwargs["offset"], 16.0 / 30.0)
+        self.assertAlmostEqual(kwargs["max_end"], 10.0)
 
     def test_render_job_skips_srt_without_translation(self) -> None:
         lines = [_line("một")]

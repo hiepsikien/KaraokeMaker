@@ -323,7 +323,7 @@ export function SuiteWorkspace() {
   const instrumentalHint = instrumentalNew && totalChapters === 0;
   const readyChapters = suite.chapters.filter((chapter) => {
     if (chapterHasLyrics(chapter)) {
-      return Boolean(chapter.project) && !(chapter as ChapterInfo).missing;
+      return Boolean(chapter.project) && !(chapter as ChapterInfo).missing && Boolean(chapter.image);
     }
     return Boolean(chapter.audio && chapter.image);
   }).length;

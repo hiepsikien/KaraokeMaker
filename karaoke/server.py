@@ -357,6 +357,18 @@ class LineIn(BaseModel):
     uncertain: bool = False
     translation_en: str = ""
     words: list[WordIn] = Field(default_factory=list)
+    status: str | None = None
+    confidence: float | None = None
+    text_similarity: float | None = None
+    reference_index: int | None = None
+    kind: str | None = None
+    label: str | None = None
+    repeated: bool | None = None
+    occurrence: int | None = None
+    heard_text: str | None = None
+    supplemented: bool | None = None
+    chapter_id: str | None = None
+    chapter_start: bool | None = None
 
 
 class MixRequest(BaseModel):

@@ -204,6 +204,15 @@ def _wrap_plain_text(text: str, font, max_width: float) -> list[str]:
     return result
 
 
+def _truncate_row(text: str, font, max_width: float) -> str:
+    """Keep one wrapped row inside ``max_width``, ending with an ellipsis."""
+    base = str(text or "").rstrip()
+    candidate = f"{base}…" if base else "…"
+    while font.getlength(candidate) > max_width and len(candidate) > 1:
+        candidate = f"{candidate[:-2]}…" if len(candidate) > 2 else "…"
+    return candidate
+
+
 def _fit_translation_layout(
     text: str,
     profile: RenderProfile,
@@ -214,28 +223,26 @@ def _fit_translation_layout(
     stroke: int,
     base_size: int | None = None,
 ) -> dict:
-    """Fit a static English line to at most two rows inside ``max_height``."""
+    """Fit a static English line to at most two rows inside ``max_height``.
+
+    Shrinking stops at a readable floor (profile-aware, or the user's
+    ``translation_size`` if smaller). If the text still does not fit at that
+    floor it is truncated with an ellipsis instead of becoming unreadable.
+    """
     max_width = _available_lyric_width(profile)
+    default_min = _translation_min_size(vietnamese_size)
     if base_size is not None and int(base_size) > 0:
-        size = max(TRANSLATION_HARD_MIN_SIZE, int(base_size))
+        requested = max(12, int(base_size))
+        size = requested
+        floor = max(12, min(requested, default_min))
     else:
-        minimum = _translation_min_size(vietnamese_size)
-        size = max(minimum, int(round(int(vietnamese_size) * TRANSLATION_RATIO)))
+        floor = default_min
+        size = max(floor, int(round(int(vietnamese_size) * TRANSLATION_RATIO)))
     english_gap = max(0, min(int(row_gap), 4))
-    while True:
-        font = load_font(size)
-        rows = _wrap_plain_text(text, font, max_width)
-        if not rows:
-            rows = [""]
-        truncated = False
-        if len(rows) > TRANSLATION_MAX_ROWS:
-            rows = rows[:TRANSLATION_MAX_ROWS]
-            last = rows[-1].rstrip()
-            candidate = f"{last}…" if last else "…"
-            while font.getlength(candidate) > max_width and len(candidate) > 1:
-                candidate = f"{candidate[:-2]}…" if len(candidate) > 2 else "…"
-            rows[-1] = candidate
-            truncated = True
+
+    def measure(font_size: int) -> tuple[object, list[str], int, float]:
+        font = load_font(font_size)
+        rows = _wrap_plain_text(text, font, max_width) or [""]
         ascent, descent = font.getmetrics()
         row_height = ascent + descent + 8
         height = (
@@ -243,18 +250,62 @@ def _fit_translation_layout(
             + english_gap * max(0, len(rows) - 1)
             + stroke * 2
         )
-        fits = not truncated and height <= max_height
-        if fits or size <= TRANSLATION_HARD_MIN_SIZE:
+        return font, rows, row_height, height
+
+    while size > floor:
+        _font, rows, _row_height, height = measure(size)
+        if len(rows) <= TRANSLATION_MAX_ROWS and height <= max_height:
             break
-        next_size = max(TRANSLATION_HARD_MIN_SIZE, int(round(size * 0.9)))
+        next_size = max(floor, int(round(size * 0.9)))
         if next_size >= size:
             next_size = size - 1
         size = next_size
+
+    # If even one row at the readable floor cannot fit a very tight strip,
+    # shrink only as far as needed to avoid clipping the first row.
+    while True:
+        font, _rows, row_height, _height = measure(size)
+        if max_height > 0:
+            usable = max_height - stroke * 2 + english_gap
+            by_height = (
+                int(usable // (row_height + english_gap))
+                if usable >= row_height
+                else 0
+            )
+        else:
+            by_height = 1
+        if by_height >= 1 or size <= TRANSLATION_HARD_MIN_SIZE:
+            break
+        size = max(TRANSLATION_HARD_MIN_SIZE, size - 1)
+
+    font, rows, row_height, _height = measure(size)
+    if max_height > 0:
+        usable = max_height - stroke * 2 + english_gap
+        by_height = (
+            int(usable // (row_height + english_gap))
+            if usable >= row_height
+            else 0
+        )
+    else:
+        by_height = 1
+    allowed_rows = min(
+        TRANSLATION_MAX_ROWS,
+        max(1, len(rows)),
+        max(1, by_height),
+    )
+    truncated = False
+    if len(rows) > allowed_rows:
+        rows = rows[:allowed_rows]
+        rows[-1] = _truncate_row(rows[-1], font, max_width)
+        truncated = True
+    height = (
+        row_height * len(rows)
+        + english_gap * max(0, len(rows) - 1)
+        + stroke * 2
+    )
     widths = [float(font.getlength(row)) for row in rows]
     widest = max(widths) if widths else 0.0
-    image_height = max(1, int(height))
-    limit = int(math.floor(max_height)) if max_height > 0 else 1
-    image_height = max(1, min(image_height, max(1, limit)))
+    image_height = max(1, int(math.ceil(height)))
     return {
         "font": font,
         "rows": rows,
@@ -263,6 +314,7 @@ def _fit_translation_layout(
         "widths": widths,
         "height": image_height,
         "width": max(1, int(widest + TEXT_PADDING_X + stroke * 2)),
+        "truncated": truncated,
     }
 
 
@@ -753,13 +805,23 @@ def _overlay_text(
     band = chapter_band_height(chapter_card_style or {})
     canvas_height = strip_height + band
     translation_color = _rgba(typo["translation_color"], TRANSLATION_COLOR)
-    reserved_bottom = 0
+    reserve_by_chapter: dict[str, int] = {}
+    fallback_reserved = 0
     if chapters:
         for chapter in chapters:
-            reserved_bottom = max(
-                reserved_bottom,
-                _bottom_subtitle_reserve(chapter, chapter_card_style, profile, band),
+            reserve = _bottom_subtitle_reserve(
+                chapter, chapter_card_style, profile, band
             )
+            reserve_by_chapter[str(chapter.get("id") or "")] = reserve
+            fallback_reserved = max(fallback_reserved, reserve)
+
+    def line_reserved_bottom(line: dict) -> int:
+        if not reserve_by_chapter:
+            return 0
+        chapter_id = str(line.get("chapter_id") or "")
+        if chapter_id in reserve_by_chapter:
+            return reserve_by_chapter[chapter_id]
+        return fallback_reserved
     groups: dict[str, list[dict]] = {}
     for line in lines:
         groups.setdefault(str(line.get("chapter_id") or ""), []).append(line)
@@ -791,7 +853,7 @@ def _overlay_text(
             stroke=int(typo.get("stroke") or 0),
             translation_size=typo.get("translation_size"),
             translation_color=translation_color,
-            reserved_bottom=reserved_bottom,
+            reserved_bottom=line_reserved_bottom(line),
         )
         for line in lines
     ]

@@ -267,7 +267,7 @@ def translate_lines_english(
         return results
 
     if log:
-        log("Đang dịch lời tiếng Anh bằng Gemini (chỉ gửi text lời, không gửi audio).")
+        log(f"Đang dịch lời tiếng Anh bằng Gemini. {PRIVACY_NOTE}")
     api_key = gemini_api_key()
     batches = _batch_items(items)
     for batch_number, batch in enumerate(batches, start=1):

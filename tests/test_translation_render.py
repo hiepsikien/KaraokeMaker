@@ -23,8 +23,10 @@ from karaoke.render import (
     _draw_countdown,
     _draw_strip,
     _fit_lyric_font_size,
+    _fit_translation_layout,
     _frame_at,
     _render_text_pair,
+    _translation_min_size,
 )
 
 
@@ -205,6 +207,37 @@ class TranslationRenderTests(unittest.TestCase):
             translation.height,
             2 * (layout["white"].height) + 20,
         )
+
+    def test_long_translation_keeps_readable_floor_and_ellipsis(self):
+        floor = _translation_min_size(56)
+        self.assertGreaterEqual(floor, 20)
+        for word_count in (40, 80):
+            text = " ".join(["translated"] * word_count)
+            fitted = _fit_translation_layout(
+                text,
+                self.profile,
+                vietnamese_size=56,
+                max_height=150,
+                row_gap=10,
+                stroke=0,
+            )
+            self.assertGreaterEqual(int(getattr(fitted["font"], "size", 0)), floor)
+            self.assertLessEqual(fitted["height"], 150)
+            self.assertLessEqual(len(fitted["rows"]), 2)
+            self.assertTrue(fitted["truncated"])
+            self.assertTrue(fitted["rows"][-1].endswith("…"))
+        custom = _fit_translation_layout(
+            " ".join(["translated"] * 80),
+            self.profile,
+            vietnamese_size=56,
+            max_height=150,
+            row_gap=10,
+            stroke=0,
+            base_size=16,
+        )
+        self.assertGreaterEqual(int(getattr(custom["font"], "size", 0)), 16)
+        self.assertLessEqual(custom["height"], 150)
+        self.assertTrue(custom["truncated"])
 
     def test_translation_size_override_sets_base_english_size(self):
         line = make_line("một", translation="Hello")
