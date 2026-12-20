@@ -22,7 +22,7 @@ from karaoke.chapter_cards import (
 from karaoke.errors import JobError
 from karaoke.media import probe_duration
 from karaoke.project import project_from_fields, recent_projects, save_project
-from karaoke.suite import _save_suite_outputs, compile_suite, load_suite
+from karaoke.suite import _concat_track, _save_suite_outputs, compile_suite, load_suite
 
 
 def _wav(path: Path, seconds: float = 2.0) -> None:
@@ -222,12 +222,17 @@ class SuiteCompileTests(unittest.TestCase):
         )
 
     def test_instrumental_only_requires_audio_and_image(self) -> None:
+        base = Path(tempfile.mkdtemp(prefix="suite-missing-"))
+        self.addCleanup(shutil.rmtree, base, ignore_errors=True)
+        grant(base)
+        audio = base / "ch1.wav"
+        _wav(audio, seconds=1.0)
         suite = project_from_fields(
             {
                 "kind": "suite",
                 "instrumental_only": True,
                 "title": "Thiếu media",
-                "output_dir": str(Path(tempfile.mkdtemp(prefix="suite-missing-"))),
+                "output_dir": str(base),
                 "chapters": [{"id": "ch01", "label": "Chương 1", "title": "Một"}],
             },
             status="draft",
@@ -235,6 +240,106 @@ class SuiteCompileTests(unittest.TestCase):
         with self.assertRaises(JobError) as caught:
             compile_suite(suite, log=lambda _message: None)
         self.assertIn("thiếu file audio", str(caught.exception))
+
+        missing_image = project_from_fields(
+            {
+                "kind": "suite",
+                "instrumental_only": True,
+                "title": "Thiếu ảnh",
+                "output_dir": str(base),
+                "chapters": [
+                    {
+                        "id": "ch01",
+                        "label": "Chương 1",
+                        "title": "Một",
+                        "audio": str(audio),
+                    }
+                ],
+            },
+            status="draft",
+        )
+        with self.assertRaises(JobError) as caught:
+            compile_suite(missing_image, log=lambda _message: None)
+        self.assertIn("thiếu ảnh nền", str(caught.exception))
+
+    def test_seamless_concat_skips_interior_fades(self) -> None:
+        from types import SimpleNamespace
+
+        base = Path(tempfile.mkdtemp(prefix="suite-seamless-"))
+        self.addCleanup(shutil.rmtree, base, ignore_errors=True)
+        inputs = [base / f"ch{index}.wav" for index in range(3)]
+        for path in inputs:
+            _wav(path, seconds=1.0)
+        commands: list[list[str]] = []
+
+        def fake_run(command, **_kwargs):
+            commands.append(command)
+            Path(command[-1]).write_bytes(b"RIFF")
+            return SimpleNamespace(returncode=0, stderr="")
+
+        def filter_graph() -> str:
+            command = commands[-1]
+            return command[command.index("-filter_complex") + 1]
+
+        with mock.patch("karaoke.suite.subprocess.run", side_effect=fake_run), mock.patch(
+            "karaoke.suite.probe_duration", return_value=3.0
+        ):
+            _concat_track(
+                inputs,
+                [1.0, 1.0, 1.0],
+                [0.0, 0.0, 0.0],
+                base / "seamless.wav",
+                lambda _message: None,
+                seamless=True,
+            )
+            seamless = filter_graph()
+            _concat_track(
+                inputs,
+                [1.0, 1.0, 1.0],
+                [0.0, 0.0, 0.0],
+                base / "normal.wav",
+                lambda _message: None,
+            )
+            normal = filter_graph()
+        self.assertEqual(seamless.count("afade=t=in"), 1)
+        self.assertEqual(seamless.count("afade=t=out"), 1)
+        self.assertEqual(normal.count("afade=t=in"), 3)
+        self.assertEqual(normal.count("afade=t=out"), 3)
+
+    def test_instrumental_only_parses_string_flags(self) -> None:
+        false_project = project_from_fields(
+            {"kind": "suite", "instrumental_only": "false", "title": "A"},
+            status="draft",
+        )
+        true_project = project_from_fields(
+            {"kind": "suite", "instrumental_only": "true", "title": "B"},
+            status="draft",
+        )
+        self.assertFalse(false_project["instrumental_only"])
+        self.assertTrue(true_project["instrumental_only"])
+
+    def test_audio_hash_separates_karaoke_and_instrumental_modes(self) -> None:
+        from karaoke.suite import _audio_hash
+
+        base = Path(tempfile.mkdtemp(prefix="suite-hash-"))
+        self.addCleanup(shutil.rmtree, base, ignore_errors=True)
+        audio = base / "ch.wav"
+        _wav(audio, seconds=1.0)
+        chapters = [
+            {
+                "project": {
+                    "original_audio": str(audio),
+                    "instrumental_audio": str(audio),
+                }
+            }
+        ]
+        karaoke = _audio_hash(
+            chapters, [1.0], [0.0], instrumental_only=False
+        )
+        instrumental = _audio_hash(
+            chapters, [1.0], [0.0], instrumental_only=True
+        )
+        self.assertNotEqual(karaoke, instrumental)
 
     def test_truncated_merged_audio_rebuilds(self) -> None:
         base = Path(tempfile.mkdtemp(prefix="suite-rebuild-"))
@@ -528,3 +633,42 @@ class RenderBoundaryTests(unittest.TestCase):
         )
         self.assertIsNotNone(frame.getbbox())
         self.assertEqual(frame.height, profile.strip_rect[3] + 70)
+
+    def test_chapter_subtitle_renders_without_lyrics(self) -> None:
+        from PIL import Image
+
+        from karaoke.profiles import get_profile
+        from karaoke.render import _frame_at
+
+        profile = get_profile("landscape_1080p")
+        blank = Image.new("RGBA", (profile.width, profile.strip_rect[3]), (0, 0, 0, 0))
+        chapter = {
+            "id": "ch01",
+            "label": "Chương 1",
+            "title": "Movement 1",
+            "start": 0.0,
+            "end": 10.0,
+            "subtitle_start": 0.5,
+            "subtitle_end": 10.0,
+            "subtitle": "Chương 1 · Movement 1",
+            "rest_position": "bottom_left",
+        }
+        style = {"rest_position": "bottom_left", "subtitle_size": 34}
+        before = _frame_at(
+            [],
+            0.4,
+            blank,
+            profile,
+            chapters=[chapter],
+            chapter_style=style,
+        )
+        after = _frame_at(
+            [],
+            0.8,
+            blank,
+            profile,
+            chapters=[chapter],
+            chapter_style=style,
+        )
+        self.assertIsNone(before.getbbox())
+        self.assertIsNotNone(after.getbbox())

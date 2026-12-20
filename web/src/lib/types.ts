@@ -19,8 +19,8 @@ export function sungCount(lyrics: string) {
 
 export type Outputs = {
   directory: string;
-  vocal: string;
-  instrumental: string;
+  vocal?: string;
+  instrumental?: string;
   single?: string;
   timing?: string;
   project?: string;

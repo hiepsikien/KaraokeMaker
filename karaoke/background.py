@@ -1862,6 +1862,12 @@ def mux_outputs(
     single_name: str = "",
     log,
 ) -> tuple[Path, Path, Path | None]:
+    """Mux the picture with the audio track(s).
+
+    ``single_output`` writes one video using ``original_audio`` (the full mix).
+    Instrumental-only suites pass the concatenated audio as both tracks, so
+    either source is the same file.
+    """
     if single_output:
         if not single_name:
             raise MediaError("Thiếu tên file cho video không lời.")

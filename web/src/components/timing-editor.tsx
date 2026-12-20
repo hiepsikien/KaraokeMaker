@@ -25,6 +25,7 @@ import { clearSession, readSession, sessionKeys, writeSession } from "@/lib/sess
 import {
   mergePresentation,
   mergeWaveform,
+  type Outputs,
   type Presentation,
   type Project,
   type WaveformPlan,
@@ -133,7 +134,7 @@ export function TimingEditor({
   exported?: boolean;
   error: string;
   log: string[];
-  outputs: { vocal: string; instrumental: string; directory: string } | null;
+  outputs: Outputs | null;
   defaultOutputDir?: string;
   renderPercent?: number;
   openExportRequest?: number | null;
@@ -1136,12 +1137,25 @@ export function TimingEditor({
             <div className="space-y-2">
               <SectionTitle>Bản đã xuất</SectionTitle>
               <div className="flex flex-wrap items-center gap-2 text-sm">
-                <button type="button" className={btnSecondary} onClick={() => onReveal(outputs.vocal)}>
-                  {fileName(outputs.vocal)}
-                </button>
-                <button type="button" className={btnSecondary} onClick={() => onReveal(outputs.instrumental)}>
-                  {fileName(outputs.instrumental)}
-                </button>
+                {outputs.vocal ? (
+                  <button type="button" className={btnSecondary} onClick={() => onReveal(outputs.vocal || "")}>
+                    {fileName(outputs.vocal)}
+                  </button>
+                ) : null}
+                {outputs.instrumental ? (
+                  <button
+                    type="button"
+                    className={btnSecondary}
+                    onClick={() => onReveal(outputs.instrumental || "")}
+                  >
+                    {fileName(outputs.instrumental)}
+                  </button>
+                ) : null}
+                {outputs.single ? (
+                  <button type="button" className={btnSecondary} onClick={() => onReveal(outputs.single || "")}>
+                    {fileName(outputs.single)}
+                  </button>
+                ) : null}
                 <button type="button" className={btnGhost} onClick={() => onReveal(outputs.directory)}>
                   Mở thư mục
                 </button>

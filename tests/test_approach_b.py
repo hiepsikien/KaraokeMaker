@@ -288,6 +288,52 @@ class ApproachBTests(unittest.TestCase):
         self.assertGreater(_window_coverage(whisper, gemini), 0.75)
         self.assertTrue(_needs_chunk(gemini, whisper, references, 100.0))
 
+    def test_uncovered_run_ignores_silent_whisper_hallucination(self):
+        references = [f"câu một hai ba bốn năm {index}" for index in range(20)]
+        whisper = [
+            {"text": f"w{index}", "start": float(index), "end": float(index) + 0.8}
+            for index in range(100)
+        ]
+        gemini = [
+            {
+                "text": "câu một hai ba bốn năm",
+                "start": float(index * 3),
+                "end": float(index * 3) + 2.8,
+                "status": "matched",
+                "confidence": 0.9,
+            }
+            for index in range(10)
+        ] + [
+            {
+                "text": "câu một hai ba bốn năm",
+                "start": 50.0 + float(index * 5),
+                "end": 50.0 + float(index * 5) + 4.8,
+                "status": "matched",
+                "confidence": 0.9,
+            }
+            for index in range(10)
+        ]
+        silent_levels = [10.0] * 1000
+        self.assertFalse(
+            _needs_chunk(
+                gemini,
+                whisper,
+                references,
+                100.0,
+                levels_hop=(silent_levels, 0.1),
+            )
+        )
+
+    def test_invalid_window_marks_line_untrusted(self):
+        from karaoke.approach_b import _window_is_implausible
+
+        self.assertTrue(
+            _window_is_implausible({"status": "matched", "text": "câu"})
+        )
+        self.assertFalse(
+            _window_is_implausible({"status": "extra", "start": 0, "end": 1})
+        )
+
     def test_gemini_failure_falls_back_to_whisper(self):
         with tempfile.TemporaryDirectory() as folder:
             vocal = Path(folder) / "vocal.wav"

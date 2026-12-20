@@ -109,9 +109,12 @@ def _chapter_audio(entry: dict, project: dict, label: str) -> Path:
     return original
 
 
-def _chapter_length(entry: dict, project: dict, label: str) -> float:
-    text = str(entry.get("audio") or "").strip()
-    if text:
+def _chapter_length(
+    entry: dict, project: dict, label: str, *, instrumental_only: bool = False
+) -> float:
+    if instrumental_only:
+        if not str(entry.get("audio") or "").strip():
+            raise JobError(f"Chương «{label}» thiếu file audio.")
         audio = _chapter_audio(entry, project, label)
         try:
             return float(probe_duration(audio))
@@ -133,9 +136,20 @@ def _gap_after(count: int, index: int, gap: float) -> float:
     return max(0.0, float(gap)) if index < count - 1 else 0.0
 
 
-def _audio_hash(chapters: list[dict], lengths: list[float], gaps: list[float]) -> str:
+def _audio_hash(
+    chapters: list[dict],
+    lengths: list[float],
+    gaps: list[float],
+    *,
+    instrumental_only: bool = False,
+) -> str:
     payload: list[dict[str, Any]] = [
-        {"schema_version": SUITE_SCHEMA_VERSION, "sample_rate": 48000, "channels": 2}
+        {
+            "schema_version": SUITE_SCHEMA_VERSION,
+            "sample_rate": 48000,
+            "channels": 2,
+            "instrumental_only": bool(instrumental_only),
+        }
     ]
     for chapter, length, gap in zip(chapters, lengths, gaps):
         project = chapter["project"]
@@ -237,7 +251,9 @@ def _concat_audio(
 ) -> tuple[Path, Path, dict]:
     media_dir = output_dir / SUITE_MEDIA_DIR
     media_dir.mkdir(parents=True, exist_ok=True)
-    digest = _audio_hash(chapters, lengths, gaps).removeprefix("sha256:")[:24]
+    digest = _audio_hash(
+        chapters, lengths, gaps, instrumental_only=instrumental_only
+    ).removeprefix("sha256:")[:24]
     original = media_dir / f"merged-original-{digest}.wav"
     instrumental = original if instrumental_only else media_dir / f"merged-instrumental-{digest}.wav"
     manifest_path = media_dir / f"manifest-{digest}.json"
@@ -254,7 +270,10 @@ def _concat_audio(
     if original.is_file() and instrumental.is_file() and manifest_path.is_file():
         try:
             cached = json.loads(manifest_path.read_text(encoding="utf-8"))
-            if int(cached.get("schema_version") or 0) == SUITE_SCHEMA_VERSION:
+            if (
+                int(cached.get("schema_version") or 0) == SUITE_SCHEMA_VERSION
+                and bool(cached.get("instrumental_only")) == instrumental_only
+            ):
                 cached_manifest = cached
         except (OSError, json.JSONDecodeError):
             cached_manifest = None
@@ -340,7 +359,7 @@ def validate_suite(suite: dict) -> list[str]:
                 errors.append(f"Chương «{label}» thiếu file audio.")
                 continue
             try:
-                _chapter_length(entry, {}, label)
+                _chapter_length(entry, {}, label, instrumental_only=True)
                 _chapter_image(entry, {})
             except JobError as error:
                 errors.append(str(error))
@@ -462,7 +481,9 @@ def compile_suite(
                 "project": project,
                 "project_path": str(project_path or ""),
                 "image_path": image_path,
-                "length": _chapter_length(entry, project, label),
+                "length": _chapter_length(
+                    entry, project, label, instrumental_only=instrumental_only
+                ),
             }
         )
 
@@ -647,39 +668,42 @@ def render_suite_job(
     prepared["chapter_cards"] = cards
     output = Path(prepared["output_dir"]).expanduser()
     instrumental_only = bool(prepared.get("instrumental_only"))
+    render_kwargs = {
+        "lines": prepared["lines"],
+        "title": prepared["title"],
+        "artist": prepared["artist"],
+        "cover_line": prepared["cover_line"],
+        "cover_photo": Path(prepared["cover_image"]),
+        "background_images": [Path(path) for path in prepared["background_images"]],
+        "original_audio": Path(prepared["original_audio"]),
+        "instrumental_audio": Path(prepared["instrumental_audio"]),
+        "output_dir": output,
+        "cover_duration": float(prepared["cover_duration"]),
+        "image_duration": float(prepared["image_duration"]),
+        "background_effects": prepared.get("background_effects") or [],
+        "overlay_effects": prepared.get("overlay_effects") or [],
+        "waveform": prepared.get("waveform") or {},
+        "presentation": prepared.get("presentation") or {},
+        "typography": prepared.get("typography") or {},
+        "output_profile": prepared["output_profile"],
+        "background": None,
+        "rebuild_background": rebuild_background,
+        "progress": progress,
+        "log": log,
+        "background_timeline": prepared.get("background_timeline"),
+        "chapters": prepared.get("chapters"),
+        "chapter_cards": prepared.get("chapter_cards"),
+        "chapter_card_style": prepared.get("chapter_card_style"),
+    }
     if instrumental_only:
         single_name = unique_single_export_name(
             output, safe_title(prepared["title"]), export_format, prepared["output_profile"]
         )
         log(f"Xuất tổ khúc không lời vào {output} — {single_name}")
         result = render_videos(
-            lines=prepared["lines"],
-            title=prepared["title"],
-            artist=prepared["artist"],
-            cover_line=prepared["cover_line"],
-            cover_photo=Path(prepared["cover_image"]),
-            background_images=[Path(path) for path in prepared["background_images"]],
-            original_audio=Path(prepared["original_audio"]),
-            instrumental_audio=Path(prepared["instrumental_audio"]),
-            output_dir=output,
+            **render_kwargs,
             vocal_name="",
             instrumental_name="",
-            cover_duration=float(prepared["cover_duration"]),
-            image_duration=float(prepared["image_duration"]),
-            background_effects=prepared.get("background_effects") or [],
-            overlay_effects=prepared.get("overlay_effects") or [],
-            waveform=prepared.get("waveform") or {},
-            presentation=prepared.get("presentation") or {},
-            typography=prepared.get("typography") or {},
-            output_profile=prepared["output_profile"],
-            background=None,
-            rebuild_background=rebuild_background,
-            progress=progress,
-            log=log,
-            background_timeline=prepared.get("background_timeline"),
-            chapters=prepared.get("chapters"),
-            chapter_cards=prepared.get("chapter_cards"),
-            chapter_card_style=prepared.get("chapter_card_style"),
             single_output=True,
             single_name=single_name,
         )
@@ -702,33 +726,9 @@ def render_suite_job(
     )
     log(f"Xuất tổ khúc vào {output} — {vocal_name}")
     result = render_videos(
-        lines=prepared["lines"],
-        title=prepared["title"],
-        artist=prepared["artist"],
-        cover_line=prepared["cover_line"],
-        cover_photo=Path(prepared["cover_image"]),
-        background_images=[Path(path) for path in prepared["background_images"]],
-        original_audio=Path(prepared["original_audio"]),
-        instrumental_audio=Path(prepared["instrumental_audio"]),
-        output_dir=output,
+        **render_kwargs,
         vocal_name=vocal_name,
         instrumental_name=instrumental_name,
-        cover_duration=float(prepared["cover_duration"]),
-        image_duration=float(prepared["image_duration"]),
-        background_effects=prepared.get("background_effects") or [],
-        overlay_effects=prepared.get("overlay_effects") or [],
-        waveform=prepared.get("waveform") or {},
-        presentation=prepared.get("presentation") or {},
-        typography=prepared.get("typography") or {},
-        output_profile=prepared["output_profile"],
-        background=None,
-        rebuild_background=rebuild_background,
-        progress=progress,
-        log=log,
-        background_timeline=prepared.get("background_timeline"),
-        chapters=prepared.get("chapters"),
-        chapter_cards=prepared.get("chapter_cards"),
-        chapter_card_style=prepared.get("chapter_card_style"),
     )
     outputs = {
         "directory": str(output),

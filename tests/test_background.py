@@ -715,6 +715,20 @@ class BackgroundBuildTests(unittest.TestCase):
                 output_profile="landscape_1080p",
                 single_output=True,
                 single_name="single.mp4",
+                chapters=[
+                    {
+                        "id": "ch01",
+                        "label": "Chương 1",
+                        "title": "Movement 1",
+                        "start": 0.0,
+                        "end": 1.0,
+                        "subtitle_start": 0.1,
+                        "subtitle_end": 1.0,
+                        "subtitle": "Chương 1 · Movement 1",
+                        "rest_position": "bottom_left",
+                    }
+                ],
+                chapter_card_style={"rest_position": "bottom_left", "subtitle_size": 34},
                 log=lambda _message: None,
             )
         self.assertIsNotNone(result.single)

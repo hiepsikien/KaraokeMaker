@@ -85,6 +85,20 @@ def _optional_str(value: Any) -> str:
     return " ".join(str(value or "").split())
 
 
+def _bool_value(value: Any, default: bool = False) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    if isinstance(value, str):
+        text = value.strip().casefold()
+        if text in {"true", "1", "yes", "on"}:
+            return True
+        if text in {"false", "0", "no", "off", ""}:
+            return False
+    return default
+
+
 def _string_list(value: Any) -> list[str]:
     if not isinstance(value, list):
         return []
@@ -221,7 +235,7 @@ def project_from_fields(payload: dict, *, lines: list[dict] | None = None, statu
     project = empty_project()
     project["kind"] = _normalize_kind(payload.get("kind"))
     project["parent_suite"] = str(payload.get("parent_suite") or "").strip()
-    project["instrumental_only"] = bool(payload.get("instrumental_only"))
+    project["instrumental_only"] = _bool_value(payload.get("instrumental_only"))
     project["title"] = _optional_str(payload.get("title"))
     project["artist"] = _optional_str(payload.get("artist"))
     project["cover_line"] = _optional_str(payload.get("cover_line"))
