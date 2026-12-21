@@ -52,6 +52,7 @@ type Suite = {
 type ChapterInfo = SuiteChapter & {
   status?: string;
   line_count?: number;
+  translated_count?: number;
   has_original?: boolean;
   has_instrumental?: boolean;
   cover_image?: string;
@@ -229,6 +230,7 @@ export function SuiteWorkspace() {
             ...chapter,
             has_lyrics: true,
             line_count: info.line_count,
+            translated_count: info.translated_count ?? 0,
             status: info.status,
             has_original: info.has_original,
             has_instrumental: info.has_instrumental,
@@ -255,6 +257,7 @@ export function SuiteWorkspace() {
           ...chapter,
           has_lyrics: chapterHasLyrics(chapter),
           line_count: info.line_count,
+          translated_count: info.translated_count ?? 0,
           status: info.status,
           has_original: info.has_original,
           has_instrumental: info.has_instrumental,
@@ -420,6 +423,7 @@ export function SuiteWorkspace() {
           has_lyrics: true,
           missing: false,
           line_count: info.line_count ?? 0,
+          translated_count: info.translated_count ?? 0,
           has_original: info.has_original,
           has_instrumental: info.has_instrumental,
         };
@@ -474,6 +478,7 @@ export function SuiteWorkspace() {
           title: chapter.title || info.title,
           image: chapter.image || info.background_images?.[0] || info.cover_image || "",
           line_count: info.line_count ?? 0,
+          translated_count: info.translated_count ?? 0,
           status: info.status,
           has_original: info.has_original,
           has_instrumental: info.has_instrumental,
@@ -529,10 +534,44 @@ export function SuiteWorkspace() {
         title: chapter.title || info.title,
         image: info.background_images?.[0] || info.cover_image || chapter.image || "",
         line_count: info.line_count,
+        translated_count: info.translated_count ?? 0,
         status: info.status,
         has_original: info.has_original,
         has_instrumental: info.has_instrumental,
         missing: false,
+      });
+    } catch (reason) {
+      push({ tone: "error", message: String(reason) });
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function refreshChapter(index: number) {
+    const chapter = suite.chapters[index];
+    if (!chapter || !chapterHasLyrics(chapter)) return;
+    if (!chapter.project) {
+      push({ tone: "error", message: "Chương này chưa có project để làm mới lời." });
+      return;
+    }
+    setBusy(`refresh:${index}`);
+    try {
+      const info = await fetchChapterInfo(chapter.project);
+      updateChapter(index, {
+        has_lyrics: true,
+        project: info.path || chapter.project,
+        title: info.title || chapter.title,
+        image: info.background_images?.[0] || info.cover_image || chapter.image || "",
+        line_count: info.line_count ?? 0,
+        translated_count: info.translated_count ?? 0,
+        status: info.status,
+        has_original: info.has_original,
+        has_instrumental: info.has_instrumental,
+        missing: false,
+      });
+      push({
+        tone: "success",
+        message: `Đã làm mới lời chương «${chapter.title || chapter.label}»: ${info.line_count ?? 0} câu, ${info.translated_count ?? 0} bản dịch tiếng Anh.`,
       });
     } catch (reason) {
       push({ tone: "error", message: String(reason) });
@@ -961,6 +1000,11 @@ export function SuiteWorkspace() {
                               ? fileName(chapter.audio)
                               : "Thiếu audio"}
                         </span>
+                        {hasLyrics && typeof info.translated_count === "number" ? (
+                          <span className="shrink-0 text-[var(--muted)]">
+                            · {info.translated_count} bản dịch
+                          </span>
+                        ) : null}
                         <button
                           type="button"
                           className={btnGhost}
@@ -982,6 +1026,18 @@ export function SuiteWorkspace() {
                             disabled={!chapter.project || info.missing}
                           >
                             <IconExternal className="h-3 w-3" /> Mở chương
+                          </button>
+                        ) : null}
+                        {hasLyrics ? (
+                          <button
+                            type="button"
+                            className={btnGhost}
+                            title="Nạp lại lời, bản dịch tiếng Anh, ảnh nền, trạng thái mới nhất từ project chương. Không xoá cache ảnh."
+                            onClick={() => void refreshChapter(index)}
+                            disabled={busy !== "" || rendering || !chapter.project || info.missing}
+                          >
+                            <IconRefresh className="h-3 w-3" />{" "}
+                            {busy === `refresh:${index}` ? "Đang làm mới…" : "Làm mới lời"}
                           </button>
                         ) : null}
                         <button

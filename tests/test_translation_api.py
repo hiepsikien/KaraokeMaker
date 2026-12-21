@@ -624,6 +624,58 @@ class SuiteApiLyricsFlagTests(unittest.TestCase):
         grant(self.base)
         self.client = TestClient(server.app)
 
+    def test_chapter_info_refresh_reads_latest_lines_and_translations(self) -> None:
+        image = self.base / "first.png"
+        Image.new("RGB", (32, 18), (1, 2, 3)).save(image)
+        first = project_from_fields(
+            {
+                "kind": "chapter",
+                "title": "Chương cũ",
+                "artist": "Test",
+                "output_dir": str(self.base),
+                "cover_image": str(image),
+                "background_images": [str(image)],
+            },
+            lines=[_line("một", translation_en="One"), _line("hai")],
+            status="aligned",
+        )
+        path = save_project(self.base / "Chapter.karaoke.json", first)
+        info = self.client.post(
+            "/api/suites/chapter-info", json={"path": str(path)}
+        )
+        self.assertEqual(info.status_code, 200, info.text)
+        self.assertEqual(info.json()["line_count"], 2)
+        self.assertEqual(info.json()["translated_count"], 1)
+
+        image2 = self.base / "second.png"
+        Image.new("RGB", (32, 18), (4, 5, 6)).save(image2)
+        second = project_from_fields(
+            {
+                "kind": "chapter",
+                "title": "Chương mới",
+                "artist": "Test",
+                "output_dir": str(self.base),
+                "cover_image": str(image2),
+                "background_images": [str(image2)],
+            },
+            lines=[
+                _line("một", translation_en="One"),
+                _line("hai", translation_en="Two"),
+                _line("ba"),
+            ],
+            status="aligned",
+        )
+        save_project(path, second)
+        refreshed = self.client.post(
+            "/api/suites/chapter-info", json={"path": str(path)}
+        )
+        self.assertEqual(refreshed.status_code, 200, refreshed.text)
+        data = refreshed.json()
+        self.assertEqual(data["line_count"], 3)
+        self.assertEqual(data["translated_count"], 2)
+        self.assertEqual(data["title"], "Chương mới")
+        self.assertEqual(data["background_images"], [str(image2)])
+
     def test_create_and_save_keep_has_lyrics_and_derive_instrumental_only(self) -> None:
         image = self.base / "img.png"
         Image.new("RGB", (32, 18), (1, 2, 3)).save(image)

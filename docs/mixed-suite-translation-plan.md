@@ -339,6 +339,23 @@ Quy tắc:
   load; server derive lại `instrumental_only` từ chapters.
 - Project lẻ và chapter project không đổi schema ngoài trường bản dịch mới.
 
+### 3.7. Làm mới lời từng chương (refresh)
+
+- Trên mỗi dòng chương **có lời** trong màn hình tổ khúc có nút **Làm mới lời**.
+- Bấm nút → gọi `POST /api/suites/chapter-info` để đọc lại project chương từ đĩa
+  (không dùng cache cũ) và cập nhật vào dòng chương:
+  - số câu (`line_count`), số bản dịch (`translated_count`);
+  - trạng thái (`status`), `has_original`, `has_instrumental`, `missing`;
+  - ảnh nền/cover mới nhất từ project, title và project path chuẩn hoá.
+- **Giữ nguyên bản dịch:** lời và `translation_en` đọc thẳng từ file chương đã lưu,
+  không map lại/xoá bản dịch.
+- **Không xoá cache ảnh/picture/background:** picture identity tự đổi khi nội dung
+  lời đổi; ảnh/background dùng cache hiện có, không gọi cleanup.
+- Sau khi làm mới, trạng thái suite được đánh dấu dirty; bấm **Lưu** hoặc **Xuất
+  tổ khúc** (tự lưu trước khi render) để dùng lời mới. Render vốn đọc lại file
+  project chương mỗi lần nên lần xuất sau dùng nội dung mới nhất.
+- Chỉ có nút làm mới từng chương; không có nút làm mới tất cả.
+
 ---
 
 ## 4. Yêu cầu 2 — Phụ đề dịch tiếng Anh

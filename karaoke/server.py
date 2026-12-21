@@ -53,7 +53,7 @@ from karaoke.background import (
 from karaoke.director import DirectorError, analyze_scene, build_fit_transform
 from karaoke.gemini_models import DEFAULT_GEMINI_MODEL, TEXT_MODELS
 from karaoke.lyrics import display_name_from_stem, song_key_from_stem
-from karaoke.media import COVER_RENDER_VERSION, IMAGE_SUFFIXES, find_original, find_stems, inspect_image, safe_title, sibling_stem
+from karaoke.media import COVER_RENDER_VERSION, IMAGE_SUFFIXES, find_original, find_stems, inspect_image, normalize_translation_text, safe_title, sibling_stem
 from karaoke.mix import normalize_mix_format, parse_mix_settings, render_mix
 from karaoke.separate_runner import separate_kim2
 from karaoke.align import carry_translations, fit_lines_to_voice
@@ -1466,12 +1466,19 @@ def suite_chapter_info(body: ChapterInfoRequest):
         raise HTTPException(status_code=400, detail=str(error)) from error
     except AccessError as error:
         raise HTTPException(status_code=403, detail=str(error)) from error
+    lines = project.get("lines") or []
     return {
         "path": str(source),
         "title": project.get("title") or "",
         "artist": project.get("artist") or "",
         "status": project.get("status") or "draft",
-        "line_count": len(project.get("lines") or []),
+        "line_count": len(lines),
+        "translated_count": sum(
+            1
+            for line in lines
+            if isinstance(line, dict)
+            and normalize_translation_text(line.get("translation_en", ""))
+        ),
         "cover_image": project.get("cover_image") or "",
         "background_images": list(project.get("background_images") or []),
         "has_original": bool(project.get("original_audio")),
