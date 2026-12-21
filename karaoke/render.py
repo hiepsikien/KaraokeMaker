@@ -613,6 +613,7 @@ def _draw_countdown(
     sung_color: tuple[int, int, int, int] = (255, 196, 72, 255),
     bar_color: tuple[int, int, int, int] = (8, 6, 4, 196),
     y_offset: int = 0,
+    reserved_bottom: int = 0,
 ) -> Image.Image:
     profile = profile or get_profile(None)
     strip = _draw_strip(
@@ -621,7 +622,7 @@ def _draw_countdown(
         profile,
         bar_color=bar_color,
         y_offset=y_offset,
-        include_translation=False,
+        reserved_bottom=reserved_bottom,
     )
     font = load_font(72)
     digit = str(number)
@@ -722,6 +723,7 @@ def _frame_at(
             sung_color=sung_color,
             bar_color=bar_color,
             y_offset=band,
+            reserved_bottom=reserved_bottom,
         )
     else:
         frame = None

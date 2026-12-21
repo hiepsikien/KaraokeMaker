@@ -263,7 +263,7 @@ class TranslationRenderTests(unittest.TestCase):
         strip = _draw_strip(layout, 0.0, self.profile)
         self.assertIsNotNone(color_bbox(strip, (200, 100, 50)))
 
-    def test_countdown_never_shows_translation(self):
+    def test_countdown_shows_translation_with_the_lyric(self):
         line = make_line("một hai", start=20.0, end=21.0, translation="One two")
         layout = _render_text_pair(
             line,
@@ -283,7 +283,9 @@ class TranslationRenderTests(unittest.TestCase):
             sung_color=self.sung_color,
             bar_color=(8, 6, 4, 196),
         )
-        self.assertIsNone(color_bbox(countdown, (0, 255, 0)))
+        # The upcoming Vietnamese line is previewed during countdown; its
+        # English subtitle must appear at the same time.
+        self.assertIsNotNone(color_bbox(countdown, (0, 255, 0)))
         blank = Image.new("RGBA", (self.profile.width, self.profile.strip_rect[3]), (0, 0, 0, 0))
         frame = _frame_at(
             [layout],
@@ -294,7 +296,7 @@ class TranslationRenderTests(unittest.TestCase):
             sung_color=self.sung_color,
             bar_color=(8, 6, 4, 196),
         )
-        self.assertIsNone(color_bbox(frame, (0, 255, 0)))
+        self.assertIsNotNone(color_bbox(frame, (0, 255, 0)))
 
     def test_interlude_stays_without_translation(self):
         line = make_line("một", start=0.0, end=1.0, translation="One")

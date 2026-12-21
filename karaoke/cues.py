@@ -58,7 +58,13 @@ def display_windows(
     lines: list[dict],
     chapter_starts: set[int] | None = None,
 ) -> list[tuple[float, float]]:
-    """Return ``(display_start, display_end)`` for every line, matching the renderer."""
+    """Return ``(display_start, display_end)`` for every line, matching the renderer.
+
+    Lines preceded by a long gap are previewed during the countdown, including
+    their static English translation, so the window starts ``COUNTDOWN`` seconds
+    before the lyric. Chapter starts skip the countdown in the renderer and keep
+    their own start time.
+    """
     if not lines:
         return []
     starts = chapter_starts_for(lines) if chapter_starts is None else chapter_starts
@@ -69,7 +75,16 @@ def display_windows(
         }
         for line in lines
     ]
-    return [
-        (display_start(layouts, index, starts), display_end(layouts, index, starts))
-        for index in range(len(layouts))
-    ]
+    windows: list[tuple[float, float]] = []
+    for index, layout in enumerate(layouts):
+        start = display_start(layouts, index, starts)
+        end = display_end(layouts, index, starts)
+        previous_end = layouts[index - 1]["end"] if index else 0.0
+        has_countdown = (
+            not (starts and index in starts)
+            and layout["start"] - previous_end >= LONG_GAP
+        )
+        if has_countdown:
+            start = max(0.0, layout["start"] - COUNTDOWN)
+        windows.append((start, end))
+    return windows

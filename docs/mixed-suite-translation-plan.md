@@ -498,8 +498,10 @@ def translate_lines_english(
   - `normalize_typography` xử lý 2 field này; `presentation_hash` đã gồm typography
     nên identity tự cập nhật.
 - **Countdown / interlude:**
-  - không hiển thị bản dịch tiếng Anh trong frame countdown `_draw_countdown` (chỉ
-    hiện ở frame hát bình thường của câu) để phụ đề không xuất hiện sớm 3–5 giây;
+  - trong frame countdown `_draw_countdown`, dòng Việt sắp hát được xem trước cùng
+    số đếm → bản dịch tiếng Anh **cũng hiển thị ngay lúc đó** (không để lời Việt
+    xuất hiện một mình trước rồi mới có tiếng Anh khi hát); vẫn áp dụng
+    `reserved_bottom` để không đè subtitle chương;
   - `_draw_interlude` giữ nguyên, không có bản dịch.
 - Cập nhật `_picture_identity` (`karaoke/background.py`) để hash gồm `translation_en`
   (và bump `PICTURE_BUILDER_VERSION` nếu cần) → đổi bản dịch sẽ dựng lại picture.
@@ -533,7 +535,9 @@ def translate_lines_english(
     outro`; lấy từ `result.background.total_frames / fps` hoặc helper tương đương).
     Clamp `end = min(end, max_end)`, `start = max(0.0, start)`; nếu sau clamp
     `end <= start` thì bỏ entry khỏi SRT;
-  - countdown không hiển thị translation nên không đưa countdown vào SRT;
+  - nếu dòng được xem trước trong countdown (gap dài và không phải `chapter_start`),
+    display window bắt đầu từ `line.start - COUNTDOWN` để SRT khớp thời điểm chữ
+    xuất hiện trên video; `chapter_start` không có countdown;
   - nếu có câu không có translation: không tạo entry, nhưng vẫn cần giữ đúng timing
     của các câu có translation.
 - Nội dung:
@@ -652,7 +656,8 @@ Trong `web/src/lib/cue.ts` và `web/src/components/timing-editor.tsx`:
 - `karaoke/render.py`
   - layout dòng tiếng Anh tĩnh dưới lời Việt;
   - fitter tiếng Anh theo từng câu, không đổi fit tiếng Việt;
-  - ẩn translation trong countdown;
+  - hiển thị translation cả trong countdown (frame countdown đã vẽ lời Việt xem
+    trước) và tôn trọng `reserved_bottom`;
   - dùng helper display window chung với SRT.
 - `karaoke/background.py`
   - `_picture_identity` gồm `translation_en`;
@@ -721,7 +726,7 @@ Trong `web/src/lib/cue.ts` và `web/src/components/timing-editor.tsx`:
 ### Phase 3 — Render tiếng Anh + SRT
 
 1. Layout chữ tiếng Anh tĩnh dưới lời Việt, fit tiếng Anh theo câu, không đổi fit
-   tiếng Việt, ẩn trong countdown; tránh đè subtitle chương.
+   tiếng Việt, hiển thị cả trong countdown; tránh đè subtitle chương.
 2. Cập nhật `_picture_identity`.
 3. Tách helper display window dùng chung; helper `write_english_srt` (có `max_end`
    clamp); helper tên file video+SRT chống trùng; tích hợp `render_job` và
@@ -800,13 +805,14 @@ Trong `web/src/lib/cue.ts` và `web/src/components/timing-editor.tsx`:
 - [ ] Cỡ chữ tiếng Việt dùng chung của cả bài không bị giảm bởi một câu dịch dài;
       tiếng Anh tự wrap/giảm cỡ riêng để không tràn khỏi `strip_rect`, không đè
       chapter subtitle `bottom_left`/`above_lyrics`.
-- [ ] Countdown không hiển thị bản dịch tiếng Anh.
+- [ ] Countdown hiển thị bản dịch tiếng Anh cùng lời Việt xem trước; không có
+      tình trạng lời Việt hiện một mình rồi tiếng Anh mới xuất hiện khi hát.
 - [ ] Đổi `translation_en` làm đổi picture identity (không dùng cache picture cũ).
 - [ ] `.srt` tiếng Anh:
   - [ ] chỉ có câu có bản dịch, text sạch (không newline rỗng, không `-->`);
   - [ ] thời gian dùng đúng display window của renderer + `cover_duration` + offset
         chương; khớp thời điểm chữ hiện trên video (kể cả câu liền nhau, câu cuối
-        +0.7s, bỏ qua countdown);
+        +0.7s, gồm cả giai đoạn countdown xem trước nếu có);
   - [ ] entry cuối bị clamp theo tổng thời lượng video (cover + song + outro);
         entry không còn `end > start` sau clamp bị bỏ;
   - [ ] định dạng `HH:MM:SS,mmm --> HH:MM:SS,mmm`, UTF-8;
@@ -841,8 +847,9 @@ Trong `web/src/lib/cue.ts` và `web/src/components/timing-editor.tsx`:
   16:9). Không được đưa chiều cao tiếng Anh vào fit cỡ tiếng Việt dùng chung; chỉ
   giảm/wrap cỡ tiếng Anh theo từng câu. Cần test với câu Việt 2 dòng + tiếng Anh
   2 dòng và với chapter subtitle `bottom_left`.
-- **SRT khớp video:** phải dùng chung display window (`_display_start`/`_display_end`)
-  với renderer, không dùng `line.start/end` thô; countdown không hiện translation;
+- **SRT khớp video:** phải dùng chung display window với renderer, không dùng
+  `line.start/end` thô; nếu dòng được xem trước trong countdown thì window bắt đầu
+  từ `line.start - COUNTDOWN` và bản dịch hiển thị cùng lời Việt trong frame đó;
   entry cuối phải clamp theo tổng thời lượng video (cover + song + outro) và bỏ nếu
   `end <= start`.
 - **Tên file `.srt`:** dùng helper tên dùng chung, kiểm tra cả `.en.srt` khi chọn

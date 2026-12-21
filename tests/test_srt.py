@@ -34,11 +34,13 @@ class CueWindowTests(unittest.TestCase):
         self.assertEqual(windows[0], (0.0, 3.0))
         self.assertEqual(windows[1][0], 3.0)
 
-    def test_long_gap_stays_blank(self):
+    def test_long_gap_stays_blank_then_previews_line_during_countdown(self):
         lines = [line("một", 0.0, 2.0), line("hai", 20.0, 21.0)]
         windows = display_windows(lines)
         self.assertEqual(windows[0], (0.0, 2.2))
-        self.assertEqual(windows[1], (20.0, 21.7))
+        # The upcoming line (and its English subtitle) is shown during the
+        # 5-second countdown before its start time.
+        self.assertEqual(windows[1], (15.0, 21.7))
 
     def test_chapter_start_uses_own_start_and_previous_end_capped(self):
         lines = [
@@ -102,19 +104,22 @@ class SrtWriterTests(unittest.TestCase):
             line("một", 0.0, 2.0, translation="One"),
             line("hai", 20.0, 21.0, translation="Too late"),
         ]
-        # Last line would start at 5 + 20 = 25 and end 26.7, clamped before start.
-        result = write_english_srt(destination, lines, offset=5.0, max_end=24.0)
+        # The countdown preview starts at 20-5=15; with +5 offset it starts 20,
+        # which is past max_end=19 so the entry is dropped.
+        result = write_english_srt(destination, lines, offset=5.0, max_end=19.0)
         self.assertIsNotNone(result)
         content = destination.read_text(encoding="utf-8")
         self.assertIn("One", content)
         self.assertNotIn("Too late", content)
         self.assertEqual(content.count("-->"), 1)
         # Last line itself is clamped to max_end when it still starts earlier.
+        # With start=10 the countdown begins at 5 (gap from line 1 end 2 is 8s),
+        # so the final entry is 10s -> 16.5s after the +5 offset and clamp.
         lines[1]["start"] = 10.0
         lines[1]["end"] = 11.0
         result = write_english_srt(destination, lines, offset=5.0, max_end=16.5)
         content = destination.read_text(encoding="utf-8")
-        self.assertIn("00:00:15,000 --> 00:00:16,500", content)
+        self.assertIn("00:00:10,000 --> 00:00:16,500", content)
         self.assertNotIn("16,700", content)
 
     def test_negative_start_is_clamped_to_zero(self):
