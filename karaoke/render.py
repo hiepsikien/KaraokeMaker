@@ -505,7 +505,16 @@ def cue_at(
             number = max(1, min(int(COUNTDOWN), math.ceil(remaining - 1e-9)))
             return "countdown", layout, number
     for index, layout in enumerate(layouts):
-        if _display_start(layouts, index, chapter_starts) <= song_time < _display_end(layouts, index, chapter_starts):
+        if (
+            _display_start(layouts, index, chapter_starts)
+            <= song_time
+            < _display_end(
+                layouts,
+                index,
+                chapter_starts,
+                chapter_start_times=chapter_start_times,
+            )
+        ):
             return "sing", layout, 0
     return "blank", None, 0
 

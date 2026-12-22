@@ -1032,7 +1032,7 @@ export function SuiteWorkspace() {
                           <button
                             type="button"
                             className={btnGhost}
-                            title="Nạp lại lời, bản dịch tiếng Anh, ảnh nền, trạng thái mới nhất từ project chương. Không xoá cache ảnh."
+                            title="Nạp lại lời, bản dịch, số câu, title, ảnh nền, trạng thái mới nhất từ project chương (ghi đè title/ảnh đang đặt trong tổ khúc). Không xoá cache ảnh."
                             onClick={() => void refreshChapter(index)}
                             disabled={busy !== "" || rendering || !chapter.project || info.missing}
                           >

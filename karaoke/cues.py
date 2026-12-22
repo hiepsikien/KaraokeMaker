@@ -36,12 +36,21 @@ def display_end(
     layouts: list[dict],
     index: int,
     chapter_starts: set[int] | None = None,
+    *,
+    chapter_start_times: dict[int, float] | None = None,
 ) -> float:
     layout = layouts[index]
     if index + 1 >= len(layouts):
         return layout["end"] + LAST_LINE_HOLD
     if chapter_starts and index + 1 in chapter_starts:
-        return min(layout["end"] + CHAPTER_END_HOLD, layouts[index + 1]["start"])
+        end = min(layout["end"] + CHAPTER_END_HOLD, layouts[index + 1]["start"])
+        if chapter_start_times and index + 1 in chapter_start_times:
+            next_start = layouts[index + 1]["start"]
+            next_countdown_start = max(
+                float(chapter_start_times[index + 1]), next_start - COUNTDOWN
+            )
+            end = min(end, next_countdown_start)
+        return end
     if layouts[index + 1]["start"] - layout["end"] >= LONG_GAP:
         return layout["end"] + CHAPTER_END_HOLD
     return min(layout["end"], display_start(layouts, index + 1, chapter_starts))
@@ -93,7 +102,12 @@ def display_windows(
     windows: list[tuple[float, float]] = []
     for index, layout in enumerate(layouts):
         start = display_start(layouts, index, starts)
-        end = display_end(layouts, index, starts)
+        end = display_end(
+            layouts,
+            index,
+            starts,
+            chapter_start_times=chapter_start_times,
+        )
         previous_end = layouts[index - 1]["end"] if index else 0.0
         is_chapter_start = bool(starts and index in starts)
         if is_chapter_start:

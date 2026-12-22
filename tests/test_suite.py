@@ -652,6 +652,30 @@ class RenderBoundaryTests(unittest.TestCase):
         # Without chapter context the old no-countdown fallback is unchanged.
         self.assertEqual(cue_at(layouts, 7.0, starts)[0], "blank")
 
+    def test_chapter_start_countdown_caps_previous_line_hold(self) -> None:
+        from karaoke.render import _display_end, cue_at
+
+        layouts = [
+            {"start": 0.0, "end": 1.0},
+            {"start": 1.5, "end": 2.5},
+        ]
+        starts = {1}
+        times = {1: 1.0}
+        # Previous line's +0.2s hold must be capped at chapter 2 countdown start.
+        self.assertAlmostEqual(
+            _display_end(layouts, 0, starts, chapter_start_times=times), 1.0
+        )
+        mode, layout, _number = cue_at(
+            layouts, 0.99, starts, chapter_start_times=times
+        )
+        self.assertEqual(mode, "sing")
+        self.assertIs(layout, layouts[0])
+        mode, layout, _number = cue_at(
+            layouts, 1.0, starts, chapter_start_times=times
+        )
+        self.assertEqual(mode, "countdown")
+        self.assertIs(layout, layouts[1])
+
     def test_above_lyrics_subtitle_uses_top_band(self) -> None:
         from PIL import Image
 

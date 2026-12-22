@@ -347,6 +347,8 @@ Quy tắc:
   - số câu (`line_count`), số bản dịch (`translated_count`);
   - trạng thái (`status`), `has_original`, `has_instrumental`, `missing`;
   - ảnh nền/cover mới nhất từ project, title và project path chuẩn hoá.
+  - **Lưu ý:** refresh ghi đè `title` và ảnh nền đang đặt trong tổ khúc bằng dữ
+    liệu mới nhất của project chương; tooltip của nút nêu rõ điều này.
 - **Giữ nguyên bản dịch:** lời và `translation_en` đọc thẳng từ file chương đã lưu,
   không map lại/xoá bản dịch.
 - **Không xoá cache ảnh/picture/background:** picture identity tự đổi khi nội dung
@@ -559,6 +561,9 @@ def translate_lines_english(
       chương trước; nếu intro ngắn hơn 5s thì countdown bắt đầu ngay khi chương bắt
       đầu;
     - SRT dùng cùng window này để khớp thời điểm chữ xuất hiện trên video;
+    - `display_end` của dòng cuối chương trước bị cap theo thời điểm countdown của
+      dòng đầu chương sau (không để +0.2s hold chồng lấn khi `chapter_gap = 0` và
+      intro ngắn); renderer và SRT dùng cùng cap này;
   - nếu có câu không có translation: không tạo entry, nhưng vẫn cần giữ đúng timing
     của các câu có translation.
 - Nội dung:

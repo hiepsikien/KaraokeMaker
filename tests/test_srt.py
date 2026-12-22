@@ -190,6 +190,35 @@ class SrtWriterTests(unittest.TestCase):
         self.assertEqual(windows[0][0], 10.0)
         self.assertAlmostEqual(windows[0][1], 12.7)
 
+    def test_chapter_start_countdown_does_not_overlap_previous_line(self):
+        lines = [
+            line("một", 0.0, 1.0, translation="One", chapter_id="ch01"),
+            line(
+                "hai",
+                1.5,
+                2.5,
+                translation="Two",
+                chapter_start=True,
+                chapter_id="ch02",
+            ),
+        ]
+        ranges = [
+            {"id": "ch01", "start": 0.0, "end": 1.0},
+            {"id": "ch02", "start": 1.0, "end": 4.0},
+        ]
+        windows = display_windows(lines, chapter_ranges=ranges)
+        # Previous line normally holds +0.2s (to 1.2), but chapter 2 countdown
+        # starts at 1.0; cap the previous line at 1.0 so windows do not overlap.
+        self.assertEqual(windows[0], (0.0, 1.0))
+        self.assertEqual(windows[1][0], 1.0)
+        self.assertAlmostEqual(windows[1][1], 3.2)
+
+        destination = self.root / "boundary.en.srt"
+        write_english_srt(destination, lines, chapter_ranges=ranges)
+        content = destination.read_text(encoding="utf-8")
+        self.assertIn("00:00:00,000 --> 00:00:01,000", content)
+        self.assertIn("00:00:01,000 --> 00:00:03,200", content)
+
     def test_timestamp_and_sanitize_helpers(self):
         self.assertEqual(format_srt_timestamp(0), "00:00:00,000")
         self.assertEqual(format_srt_timestamp(3661.2346), "01:01:01,235")

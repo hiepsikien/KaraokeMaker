@@ -2240,7 +2240,7 @@ def save_job_timing(job_id: str, body: RenderRequest):
         if record is None or not record.get("prepared"):
             raise HTTPException(status_code=404, detail="Chưa có việc để lưu.")
         prepared = record["prepared"]
-        raw_lines = [line.model_dump() for line in body.lines]
+        raw_lines = [line.model_dump(exclude_none=True) for line in body.lines]
     try:
         lines = normalize_edited_lines(raw_lines)
         path = save_timing_file(timing_path_for(prepared), lines)
@@ -2281,7 +2281,7 @@ def start_render(job_id: str, body: RenderRequest):
         for key in ("waveform", "presentation", "typography"):
             if key in body.model_fields_set:
                 prepared[key] = dict(getattr(body, key) or {})
-        lines = [line.model_dump() for line in body.lines]
+        lines = [line.model_dump(exclude_none=True) for line in body.lines]
         export_options = {
             "output_dir": body.output_dir,
             "format": body.format,
