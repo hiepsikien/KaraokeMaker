@@ -715,6 +715,7 @@ def write_translated_srt(
     *,
     offset: float = 0.0,
     max_end: float | None = None,
+    chapter_ranges: list[dict] | None = None,
     log=None,
 ) -> Path | None:
     """Write the shared English ``.en.srt`` after video export; never fail the video."""
@@ -727,11 +728,15 @@ def write_translated_srt(
     try:
         from karaoke.srt import write_english_srt
 
+        extra = {}
+        if chapter_ranges is not None:
+            extra["chapter_ranges"] = chapter_ranges
         written = write_english_srt(
             destination,
             lines,
             offset=float(offset or 0.0),
             max_end=max_end,
+            **extra,
         )
     except Exception as error:
         if log is not None:

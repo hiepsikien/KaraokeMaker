@@ -946,6 +946,7 @@ def render_suite_job(
             background, float(prepared.get("cover_duration") or 0.0)
         ),
         max_end=max_end,
+        chapter_ranges=prepared.get("chapters"),
         log=log,
     )
     if srt_path is not None:

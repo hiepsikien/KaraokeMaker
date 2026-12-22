@@ -157,13 +157,38 @@ class SrtWriterTests(unittest.TestCase):
     def test_chapter_start_and_offsets_match_renderer_windows(self):
         destination = self.root / "suite.en.srt"
         lines = [
-            line("một", 50.0, 51.0, translation="One", chapter_start=True),
-            line("hai", 55.0, 56.0, translation="Two", chapter_start=True),
+            line("một", 50.0, 51.0, translation="One", chapter_start=True, chapter_id="ch01"),
+            line("hai", 55.0, 56.0, translation="Two", chapter_start=True, chapter_id="ch02"),
         ]
-        write_english_srt(destination, lines, offset=5.0, max_end=62.0)
+        ranges = [
+            {"id": "ch01", "start": 48.0},
+            {"id": "ch02", "start": 53.0},
+        ]
+        write_english_srt(
+            destination, lines, offset=5.0, max_end=62.0, chapter_ranges=ranges
+        )
         content = destination.read_text(encoding="utf-8")
-        self.assertIn("00:00:55,000 --> 00:00:56,200", content)
-        self.assertIn("00:01:00,000 --> 00:01:01,700", content)
+        # ch01 starts at 48 (line at 50) and ch02 at 53 (line at 55).
+        self.assertIn("00:00:53,000 --> 00:00:56,200", content)
+        self.assertIn("00:00:58,000 --> 00:01:01,700", content)
+
+    def test_chapter_start_countdown_is_clamped_to_chapter_start_in_srt(self):
+        lines = [
+            line(
+                "một",
+                11.0,
+                12.0,
+                translation="One",
+                chapter_start=True,
+                chapter_id="ch01",
+            )
+        ]
+        ranges = [{"id": "ch01", "start": 10.0}]
+        windows = display_windows(lines, chapter_ranges=ranges)
+        # Line at 11 belongs to chapter starting at 10; a full 5s countdown
+        # would start at 6, so it must clamp to 10.
+        self.assertEqual(windows[0][0], 10.0)
+        self.assertAlmostEqual(windows[0][1], 12.7)
 
     def test_timestamp_and_sanitize_helpers(self):
         self.assertEqual(format_srt_timestamp(0), "00:00:00,000")

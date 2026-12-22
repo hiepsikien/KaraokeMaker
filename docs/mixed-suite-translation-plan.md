@@ -552,9 +552,13 @@ def translate_lines_english(
     outro`; lấy từ `result.background.total_frames / fps` hoặc helper tương đương).
     Clamp `end = min(end, max_end)`, `start = max(0.0, start)`; nếu sau clamp
     `end <= start` thì bỏ entry khỏi SRT;
-  - nếu dòng được xem trước trong countdown (gap dài và không phải `chapter_start`),
-    display window bắt đầu từ `line.start - COUNTDOWN` để SRT khớp thời điểm chữ
-    xuất hiện trên video; `chapter_start` không có countdown;
+  - nếu dòng được xem trước trong countdown:
+    - dòng thường sau gap dài: window bắt đầu từ `line.start - COUNTDOWN`;
+    - dòng đầu chương (`chapter_start`) **luôn** có countdown (khi có chapter range):
+      bắt đầu từ `max(chapter_start, line.start - COUNTDOWN)` để không lùi sang
+      chương trước; nếu intro ngắn hơn 5s thì countdown bắt đầu ngay khi chương bắt
+      đầu;
+    - SRT dùng cùng window này để khớp thời điểm chữ xuất hiện trên video;
   - nếu có câu không có translation: không tạo entry, nhưng vẫn cần giữ đúng timing
     của các câu có translation.
 - Nội dung:
@@ -865,10 +869,10 @@ Trong `web/src/lib/cue.ts` và `web/src/components/timing-editor.tsx`:
   giảm/wrap cỡ tiếng Anh theo từng câu. Cần test với câu Việt 2 dòng + tiếng Anh
   2 dòng và với chapter subtitle `bottom_left`.
 - **SRT khớp video:** phải dùng chung display window với renderer, không dùng
-  `line.start/end` thô; nếu dòng được xem trước trong countdown thì window bắt đầu
-  từ `line.start - COUNTDOWN` và bản dịch hiển thị cùng lời Việt trong frame đó;
-  entry cuối phải clamp theo tổng thời lượng video (cover + song + outro) và bỏ nếu
-  `end <= start`.
+  `line.start/end` thô; dòng được xem trước trong countdown (kể cả dòng đầu chương)
+  có window bắt đầu từ countdown/clamped chapter start và bản dịch hiển thị cùng
+  lời Việt trong frame đó; entry cuối phải clamp theo tổng thời lượng video
+  (cover + song + outro) và bỏ nếu `end <= start`.
 - **Tên file `.srt`:** dùng helper tên dùng chung, kiểm tra cả `.en.srt` khi chọn
   suffix; lỗi ghi SRT chỉ log warning, không fail video.
 - **Gemini dịch:** chỉ gửi text, không gửi audio; cần API key hiện có; allowlist model

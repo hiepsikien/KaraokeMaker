@@ -620,6 +620,38 @@ class RenderBoundaryTests(unittest.TestCase):
         self.assertEqual(cue_at(layouts, 2.0, {1})[0], "blank")
         self.assertEqual(cue_at(layouts, 4.0, {1})[0], "blank")
 
+    def test_chapter_start_always_counts_down_clamped_to_chapter_start(self) -> None:
+        from karaoke.render import cue_at
+
+        layouts = [
+            {"start": 0.0, "end": 1.0},
+            {"start": 10.0, "end": 11.0},
+            {"start": 12.0, "end": 13.0},
+        ]
+        starts = {1, 2}
+        times = {1: 6.0, 2: 11.5}
+        # No countdown before chapter 2 actually starts.
+        self.assertEqual(
+            cue_at(layouts, 5.9, starts, chapter_start_times=times)[0], "blank"
+        )
+        # Line at 10 is previewed with countdown starting at chapter start 6.
+        mode, layout, number = cue_at(
+            layouts, 7.0, starts, chapter_start_times=times
+        )
+        self.assertEqual(mode, "countdown")
+        self.assertIs(layout, layouts[1])
+        self.assertEqual(number, 3)
+        # Short intro: chapter 3 starts at 11.5 but line starts at 12; countdown
+        # begins immediately at 11.5 and never before 11.5.
+        self.assertEqual(
+            cue_at(layouts, 11.4, {2}, chapter_start_times=times)[0], "blank"
+        )
+        self.assertEqual(
+            cue_at(layouts, 11.6, {2}, chapter_start_times=times)[0], "countdown"
+        )
+        # Without chapter context the old no-countdown fallback is unchanged.
+        self.assertEqual(cue_at(layouts, 7.0, starts)[0], "blank")
+
     def test_above_lyrics_subtitle_uses_top_band(self) -> None:
         from PIL import Image
 

@@ -470,13 +470,35 @@ def cue_at(
     layouts: list[dict],
     song_time: float,
     chapter_starts: set[int] | None = None,
+    *,
+    chapter_start_times: dict[int, float] | None = None,
 ) -> tuple[str, dict | None, int]:
-    """Return sing, countdown, or blank for one moment in the song."""
+    """Return sing, countdown, or blank for one moment in the song.
+
+    Non-chapter lines get the classic countdown only after a long gap.
+    Chapter-start lines always get a countdown when their chapter start time
+    is known, clamped so it never bleeds into the previous chapter.
+    """
     for index, layout in enumerate(layouts):
         previous_end = layouts[index - 1]["end"] if index else 0.0
-        if layout["start"] - previous_end < LONG_GAP:
+        is_chapter_start = bool(chapter_starts and index in chapter_starts)
+        if is_chapter_start:
+            chapter_start_time = (
+                chapter_start_times.get(index) if chapter_start_times else None
+            )
+            if chapter_start_time is None:
+                # No chapter context (e.g. a direct unit-test call without
+                # chapter ranges): keep the old no-countdown fallback.
+                continue
+            countdown_start = max(
+                float(chapter_start_time), layout["start"] - COUNTDOWN
+            )
+            if countdown_start <= song_time < layout["start"]:
+                remaining = layout["start"] - song_time
+                number = max(1, min(int(COUNTDOWN), math.ceil(remaining - 1e-9)))
+                return "countdown", layout, number
             continue
-        if chapter_starts and index in chapter_starts:
+        if layout["start"] - previous_end < LONG_GAP:
             continue
         if layout["start"] - COUNTDOWN <= song_time < layout["start"]:
             remaining = layout["start"] - song_time
@@ -689,6 +711,7 @@ def _frame_at(
     chapters: list[dict] | None = None,
     chapter_style: dict | None = None,
     chapter_starts: set[int] | None = None,
+    chapter_start_times: dict[int, float] | None = None,
     band: int = 0,
 ) -> Image.Image:
     profile = profile or get_profile(None)
@@ -705,7 +728,12 @@ def _frame_at(
         if subtitle_visible
         else 0
     )
-    mode, layout, number = cue_at(layouts, song_time, chapter_starts)
+    mode, layout, number = cue_at(
+        layouts,
+        song_time,
+        chapter_starts,
+        chapter_start_times=chapter_start_times,
+    )
     if mode == "sing" and layout is not None:
         frame = _draw_strip(
             layout,
@@ -862,6 +890,17 @@ def _overlay_text(
     chapter_starts = {
         index for index, line in enumerate(lines) if bool(line.get("chapter_start"))
     }
+    chapter_start_times: dict[int, float] = {}
+    if chapters:
+        chapter_starts_by_id = {
+            str(chapter.get("id") or ""): float(chapter.get("start") or 0)
+            for chapter in chapters
+        }
+        for index, line in enumerate(lines):
+            if bool(line.get("chapter_start")):
+                chapter_id = str(line.get("chapter_id") or "")
+                if chapter_id in chapter_starts_by_id:
+                    chapter_start_times[index] = chapter_starts_by_id[chapter_id]
     interludes = interlude_ranges(lines, pres, countdown=COUNTDOWN, long_gap=LONG_GAP)
     if chapters:
         boundary_starts = {
@@ -997,6 +1036,7 @@ def _overlay_text(
                 chapters=chapters,
                 chapter_style=chapter_card_style,
                 chapter_starts=chapter_starts,
+                chapter_start_times=chapter_start_times,
                 band=band,
             )
             process.stdin.write(frame.tobytes())

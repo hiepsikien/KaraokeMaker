@@ -35,6 +35,7 @@ def write_english_srt(
     lines: list[dict],
     offset: float = 0.0,
     max_end: float | None = None,
+    chapter_ranges: list[dict] | None = None,
 ) -> Path | None:
     """Write static English translations as an SRT using renderer cue windows.
 
@@ -54,7 +55,7 @@ def write_english_srt(
         except (TypeError, ValueError):
             limit = None
 
-    windows = display_windows(lines)
+    windows = display_windows(lines, chapter_ranges=chapter_ranges)
     entries: list[tuple[float, float, str]] = []
     for line, (window_start, window_end) in zip(lines, windows):
         if not isinstance(line, dict):

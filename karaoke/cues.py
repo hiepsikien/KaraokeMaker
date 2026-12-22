@@ -57,13 +57,16 @@ def chapter_starts_for(lines: list[dict]) -> set[int]:
 def display_windows(
     lines: list[dict],
     chapter_starts: set[int] | None = None,
+    *,
+    chapter_ranges: list[dict] | None = None,
 ) -> list[tuple[float, float]]:
     """Return ``(display_start, display_end)`` for every line, matching the renderer.
 
     Lines preceded by a long gap are previewed during the countdown, including
     their static English translation, so the window starts ``COUNTDOWN`` seconds
-    before the lyric. Chapter starts skip the countdown in the renderer and keep
-    their own start time.
+    before the lyric. Chapter-start lines always count down (when chapter ranges
+    are supplied to provide the chapter start time), clamped to the chapter start
+    so they never bleed into the previous chapter.
     """
     if not lines:
         return []
@@ -75,16 +78,31 @@ def display_windows(
         }
         for line in lines
     ]
+    chapter_start_times: dict[int, float] = {}
+    if chapter_ranges:
+        starts_by_id = {
+            str(chapter.get("id") or ""): float(chapter.get("start") or 0)
+            for chapter in chapter_ranges
+            if isinstance(chapter, dict)
+        }
+        for index, line in enumerate(lines):
+            if index in starts:
+                chapter_id = str(line.get("chapter_id") or "")
+                if chapter_id in starts_by_id:
+                    chapter_start_times[index] = starts_by_id[chapter_id]
     windows: list[tuple[float, float]] = []
     for index, layout in enumerate(layouts):
         start = display_start(layouts, index, starts)
         end = display_end(layouts, index, starts)
         previous_end = layouts[index - 1]["end"] if index else 0.0
-        has_countdown = (
-            not (starts and index in starts)
-            and layout["start"] - previous_end >= LONG_GAP
-        )
-        if has_countdown:
+        is_chapter_start = bool(starts and index in starts)
+        if is_chapter_start:
+            if index in chapter_start_times:
+                start = max(
+                    0.0,
+                    max(chapter_start_times[index], layout["start"] - COUNTDOWN),
+                )
+        elif layout["start"] - previous_end >= LONG_GAP:
             start = max(0.0, layout["start"] - COUNTDOWN)
         windows.append((start, end))
     return windows
