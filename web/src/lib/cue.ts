@@ -10,6 +10,8 @@ export type TimedWord = {
 
 export type TimedLine = {
   text: string;
+  /** Static English subtitle shown under the Vietnamese lyric (optional). */
+  translation_en?: string;
   start: number;
   end: number;
   kind?: "lyric" | "nlv";

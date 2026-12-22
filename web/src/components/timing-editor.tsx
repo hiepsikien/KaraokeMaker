@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { AlignTimeline } from "@/components/align-timeline";
 import { Drawer, useDialog } from "@/components/ui/dialog";
-import { Field, PathField, Select } from "@/components/ui/field";
+import { Field, PathField, Select, TextInput } from "@/components/ui/field";
 import {
   Badge,
   Disclosure,
@@ -220,6 +220,7 @@ export function TimingEditor({
   const [exportTab, setExportTab] = useState<"export" | "waveform" | "pages">("export");
   const [wave, setWave] = useState<WaveformPlan>(() => mergeWaveform(waveform));
   const [waveSaving, setWaveSaving] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const [translating, setTranslating] = useState(false);
   const [waveError, setWaveError] = useState("");
   const waveRef = useRef(wave);
   const persistTimer = useRef<number | null>(null);
@@ -288,8 +289,10 @@ export function TimingEditor({
 
   const latestDraft = useRef<TimingDraft | null>(null);
   const dirtyRef = useRef(dirty);
+  const linesRef = useRef(lines);
   const writeTimer = useRef<number | null>(null);
   dirtyRef.current = dirty;
+  linesRef.current = lines;
   latestDraft.current = {
     version: 1,
     savedAt: Date.now(),
@@ -398,6 +401,12 @@ export function TimingEditor({
     replaceLine(lineIndex, syncLine({ ...line, words }));
   }
 
+  function updateTranslation(lineIndex: number, translation: string) {
+    const line = lines[lineIndex];
+    if (!line) return;
+    replaceLine(lineIndex, { ...line, translation_en: translation });
+  }
+
   function addWord(lineIndex: number) {
     const line = lines[lineIndex];
     const last = line.words[line.words.length - 1];
@@ -436,6 +445,37 @@ export function TimingEditor({
       if (legacyDraftKey) clearSession(legacyDraftKey);
       leave();
     }
+  }
+
+  async function requestRealign() {
+    if (!onRealign) return;
+    const hasTranslations = lines.some((line) => (line.translation_en || "").trim());
+    if (!dirty && !hasTranslations) {
+      onRealign();
+      return;
+    }
+    const details: string[] = [];
+    if (dirty) details.push("Các thay đổi chưa lưu (timing/bản dịch) sẽ mất khi ghép chữ lại.");
+    if (hasTranslations) {
+      details.push(
+        "Bản dịch tiếng Anh của câu có lời khớp với câu cũ sẽ được giữ; câu không khớp sẽ mất bản dịch.",
+      );
+    }
+    const ok = await confirm({
+      title: dirty ? "Thay đổi chưa lưu" : "Ghép chữ lại",
+      description: details.join(" "),
+      confirmLabel: dirty ? "Ghép chữ lại và bỏ thay đổi" : "Ghép chữ lại",
+      cancelLabel: dirty ? "Ở lại" : "Huỷ",
+      danger: dirty,
+    });
+    if (!ok) return;
+    if (dirty) {
+      suppressFlush.current = true;
+      if (writeTimer.current) window.clearTimeout(writeTimer.current);
+      clearSession(draftKey);
+      if (legacyDraftKey) clearSession(legacyDraftKey);
+    }
+    onRealign();
   }
 
   function removeLine(lineIndex: number) {
@@ -506,6 +546,7 @@ export function TimingEditor({
     const end = Math.max(start + 0.12, Math.min(start + 0.4, nextStart - 0.02));
     const line = syncLine({
       text: "chữ",
+      translation_en: "",
       start,
       end,
       words: [{ text: "chữ", start, end }],
@@ -536,8 +577,10 @@ export function TimingEditor({
     const line = lines[lineIndex];
     if (wordIndex == null || !line) return;
     markDirty();
-    const head = syncLine({ ...line, words: line.words.slice(0, wordIndex) });
-    const tail = syncLine({ ...line, words: line.words.slice(wordIndex) });
+    // The old translation belonged to the whole sentence; clear it on both
+    // halves so it is not duplicated in subtitles/SRT.
+    const head = syncLine({ ...line, translation_en: "", words: line.words.slice(0, wordIndex) });
+    const tail = syncLine({ ...line, translation_en: "", words: line.words.slice(wordIndex) });
     setLines((current) => {
       const next = [...current];
       next.splice(lineIndex, 1, head, tail);
@@ -573,6 +616,51 @@ export function TimingEditor({
     } catch {
       setSaveError("Chưa lưu được. Server Python chưa chạy.");
       return false;
+    }
+  }
+
+  async function translateLines() {
+    if (locked || translating || lines.length === 0) return;
+    const snapshot = linesRef.current;
+    if (snapshot.length === 0) return;
+    setTranslating(true);
+    try {
+      const response = await fetch("/api/translate/lines", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ texts: snapshot.map((line) => line.text) }),
+      });
+      if (!response.ok) throw new Error(await readError(response));
+      const data = (await response.json()) as { translations?: unknown };
+      const translations = data.translations;
+      if (!Array.isArray(translations) || translations.length !== snapshot.length) {
+        throw new Error("Số bản dịch trả về không khớp số câu.");
+      }
+      const current = linesRef.current;
+      if (
+        current.length !== snapshot.length ||
+        current.some((line, index) => line.text !== snapshot[index].text)
+      ) {
+        throw new Error("Lời bài hát đã thay đổi trong lúc dịch. Hãy thử lại.");
+      }
+      const nextTranslations = translations.map((value) => (typeof value === "string" ? value : ""));
+      markDirty();
+      setLines((list) =>
+        list.length === nextTranslations.length
+          ? list.map((line, index) => ({ ...line, translation_en: nextTranslations[index] ?? "" }))
+          : list,
+      );
+      push({
+        tone: "success",
+        message: "Đã dịch tiếng Anh bằng Gemini và ghi đè toàn bộ bản dịch hiện có.",
+      });
+    } catch (reason) {
+      push({
+        tone: "error",
+        message: `Chưa dịch được tiếng Anh: ${reason instanceof Error ? reason.message : String(reason)}`,
+      });
+    } finally {
+      setTranslating(false);
     }
   }
 
@@ -752,11 +840,20 @@ export function TimingEditor({
         onRemoveLine={removeLine}
         actions={
           <>
+            <button
+              type="button"
+              disabled={locked || translating || lines.length === 0}
+              onClick={() => void translateLines()}
+              title="Dịch toàn bộ câu sang tiếng Anh bằng Gemini và ghi đè bản dịch hiện có (kể cả câu đã sửa tay). Chỉ gửi lời bài hát dạng chữ lên Google Gemini, không gửi audio."
+              className="text-sm text-[var(--gold)] hover:text-white disabled:opacity-40"
+            >
+              {translating ? "Đang dịch…" : "Dịch tiếng Anh bằng Gemini"}
+            </button>
             {onRealign && (
               <button
                 type="button"
                 disabled={locked}
-                onClick={() => void leaveIfSaved(onRealign)}
+                onClick={() => void requestRealign()}
                 className="text-sm text-[var(--gold)] hover:text-white disabled:opacity-40"
               >
                 Ghép chữ lại
@@ -851,6 +948,10 @@ export function TimingEditor({
           />
           <p className="mt-2 text-xs leading-5 text-[var(--muted)]">
             Sóng âm ở trên, chữ ở dưới. Giữ ⌘ rồi cuộn để phóng to.
+          </p>
+          <p className="mt-1 text-[11px] leading-4 text-[var(--muted)]">
+            “Dịch tiếng Anh bằng Gemini” gửi lời bài hát (chữ, không gửi audio) lên Google Gemini và ghi đè toàn bộ bản
+            dịch hiện có. Bạn vẫn có thể sửa tay từng câu.
           </p>
           <Disclosure title="Trợ giúp" className="mt-2" summary="Cách căn">
             <p className="text-xs leading-5 text-[var(--muted)]">
@@ -1001,6 +1102,21 @@ export function TimingEditor({
                         >
                           Xoá câu
                         </button>
+                      </div>
+                      <div className="rounded-xl border border-[var(--line)] bg-black/15 p-3">
+                        <Field
+                          label="Phụ đề tiếng Anh"
+                          htmlFor={`line-translation-${lineIndex}`}
+                          hint="Hiển thị tĩnh dưới lời Việt và xuất kèm file .srt nếu có. Để trống nếu không muốn phụ đề."
+                        >
+                          <TextInput
+                            id={`line-translation-${lineIndex}`}
+                            value={line.translation_en || ""}
+                            disabled={locked}
+                            placeholder="English subtitle…"
+                            onChange={(event) => updateTranslation(lineIndex, event.target.value)}
+                          />
+                        </Field>
                       </div>
                     </div>
                   )}
@@ -1154,6 +1270,16 @@ export function TimingEditor({
                 {outputs.single ? (
                   <button type="button" className={btnSecondary} onClick={() => onReveal(outputs.single || "")}>
                     {fileName(outputs.single)}
+                  </button>
+                ) : null}
+                {outputs.srt ? (
+                  <button
+                    type="button"
+                    className={btnSecondary}
+                    title="Phụ đề tiếng Anh (.srt)"
+                    onClick={() => onReveal(outputs.srt || "")}
+                  >
+                    {fileName(outputs.srt)}
                   </button>
                 ) : null}
                 <button type="button" className={btnGhost} onClick={() => onReveal(outputs.directory)}>

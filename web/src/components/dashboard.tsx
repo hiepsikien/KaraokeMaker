@@ -108,6 +108,7 @@ export function Dashboard() {
             <button
               type="button"
               className={btnSecondary}
+              title="Bắt đầu tổ khúc mới với gợi ý chọn chương không lời cho chương đầu tiên. Sau đó vẫn có thể thêm chương có lời."
               onClick={() => void navigate("/suite?new=1&instrumental=1")}
             >
               <IconSparkles />

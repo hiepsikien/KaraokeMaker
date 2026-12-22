@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import os
@@ -50,18 +51,19 @@ from karaoke.background import (
     cleanup_pictures,
 )
 from karaoke.director import DirectorError, analyze_scene, build_fit_transform
-from karaoke.gemini_models import DEFAULT_GEMINI_MODEL
+from karaoke.gemini_models import DEFAULT_GEMINI_MODEL, TEXT_MODELS
 from karaoke.lyrics import display_name_from_stem, song_key_from_stem
-from karaoke.media import COVER_RENDER_VERSION, IMAGE_SUFFIXES, find_original, find_stems, inspect_image, safe_title, sibling_stem
+from karaoke.media import COVER_RENDER_VERSION, IMAGE_SUFFIXES, find_original, find_stems, inspect_image, normalize_translation_text, safe_title, sibling_stem
 from karaoke.mix import normalize_mix_format, parse_mix_settings, render_mix
 from karaoke.separate_runner import separate_kim2
-from karaoke.align import fit_lines_to_voice
+from karaoke.align import carry_translations, fit_lines_to_voice
 from karaoke.studio import StudioError, cache_path, is_preview_id, render_preview
 from karaoke.pipeline import (
     JobError,
     align_job,
     audio_consent_receipt,
     export_gaps,
+    normalize_edited_lines,
     open_project_file,
     open_saved,
     prepare_job,
@@ -353,7 +355,20 @@ class LineIn(BaseModel):
     start: float = 0
     end: float = 0
     uncertain: bool = False
+    translation_en: str = ""
     words: list[WordIn] = Field(default_factory=list)
+    status: str | None = None
+    confidence: float | None = None
+    text_similarity: float | None = None
+    reference_index: int | None = None
+    kind: str | None = None
+    label: str | None = None
+    repeated: bool | None = None
+    occurrence: int | None = None
+    heard_text: str | None = None
+    supplemented: bool | None = None
+    chapter_id: str | None = None
+    chapter_start: bool | None = None
 
 
 class MixRequest(BaseModel):
@@ -372,6 +387,15 @@ class RenderRequest(BaseModel):
     waveform: dict = Field(default_factory=dict)
     presentation: dict = Field(default_factory=dict)
     typography: dict = Field(default_factory=dict)
+
+
+class TranslateLinesRequest(BaseModel):
+    texts: list[str] = Field(default_factory=list)
+    model: str = ""
+
+
+TRANSLATE_MAX_LINES = 200
+TRANSLATE_MAX_CHARS = 20000
 
 
 _AUDIO_TYPES = {
@@ -489,6 +513,55 @@ return POSIX path of picked
 @app.get("/api/health")
 def health():
     return {"ok": True}
+
+
+@app.post("/api/translate/lines")
+def translate_lines(body: TranslateLinesRequest):
+    """Translate Vietnamese lyric lines to English with the allowlisted Gemini model."""
+    model = str(body.model or "").strip() or DEFAULT_GEMINI_MODEL
+    if model not in TEXT_MODELS:
+        raise HTTPException(
+            status_code=400,
+            detail="Model Gemini không hợp lệ cho dịch lời. Hãy chọn model trong danh sách hỗ trợ.",
+        )
+    texts = [str(text or "") for text in (body.texts or [])]
+    if len(texts) > TRANSLATE_MAX_LINES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Mỗi lần chỉ dịch tối đa {TRANSLATE_MAX_LINES} dòng.",
+        )
+    if sum(len(text) for text in texts) > TRANSLATE_MAX_CHARS:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Tổng độ dài lời cần dịch quá lớn "
+                f"(tối đa {TRANSLATE_MAX_CHARS:,} ký tự mỗi lần).".replace(",", ".")
+            ),
+        )
+    if not texts:
+        return {"translations": []}
+    try:
+        from karaoke.translate import translate_lines_english
+
+        translations = translate_lines_english(texts, model=model)
+    except Exception as error:
+        error_module = type(error).__module__
+        message = str(error).strip()
+        if error_module in {"karaoke.translate", "karaoke.gemini_client"} and message:
+            detail = message
+        else:
+            traceback.print_exc()
+            detail = (
+                "Không dịch được lời bằng Gemini. "
+                "Hãy kiểm tra API key, kết nối mạng rồi thử lại."
+            )
+        raise HTTPException(status_code=502, detail=detail) from error
+    if not isinstance(translations, list) or len(translations) != len(texts):
+        raise HTTPException(
+            status_code=502,
+            detail="Gemini trả về bản dịch không đủ số câu. Chưa thay đổi bản dịch hiện có.",
+        )
+    return {"translations": [str(item or "") for item in translations]}
 
 
 @app.get("/api/defaults")
@@ -1393,12 +1466,19 @@ def suite_chapter_info(body: ChapterInfoRequest):
         raise HTTPException(status_code=400, detail=str(error)) from error
     except AccessError as error:
         raise HTTPException(status_code=403, detail=str(error)) from error
+    lines = project.get("lines") or []
     return {
         "path": str(source),
         "title": project.get("title") or "",
         "artist": project.get("artist") or "",
         "status": project.get("status") or "draft",
-        "line_count": len(project.get("lines") or []),
+        "line_count": len(lines),
+        "translated_count": sum(
+            1
+            for line in lines
+            if isinstance(line, dict)
+            and normalize_translation_text(line.get("translation_en", ""))
+        ),
         "cover_image": project.get("cover_image") or "",
         "background_images": list(project.get("background_images") or []),
         "has_original": bool(project.get("original_audio")),
@@ -2073,6 +2153,7 @@ def realign_job(job_id: str, body: AlignRequest):
         prepared = record["prepared"]
         if not str(prepared.get("vocal_audio") or "").strip():
             raise HTTPException(status_code=400, detail="Cần file vocal để ghép chữ lại.")
+        old_lines = copy.deepcopy(record.get("lines") or [])
         prepared.update(options)
         record["status"] = "running"
         record["started"] = time.time()
@@ -2102,6 +2183,7 @@ def realign_job(job_id: str, body: AlignRequest):
     def worker() -> None:
         try:
             lines = align_job(prepared, log)
+            lines = carry_translations(old_lines, lines)
             project_path = sync_project_file(prepared, lines=lines, status="aligned")
             _remember_project(project_path)
             prepared["project_path"] = str(project_path)
@@ -2158,8 +2240,9 @@ def save_job_timing(job_id: str, body: RenderRequest):
         if record is None or not record.get("prepared"):
             raise HTTPException(status_code=404, detail="Chưa có việc để lưu.")
         prepared = record["prepared"]
-        lines = [line.model_dump() for line in body.lines]
+        raw_lines = [line.model_dump(exclude_none=True) for line in body.lines]
     try:
+        lines = normalize_edited_lines(raw_lines)
         path = save_timing_file(timing_path_for(prepared), lines)
         prepared["timing_path"] = str(path)
         project_path = sync_project_file(prepared, lines=lines, status="aligned")
@@ -2198,7 +2281,7 @@ def start_render(job_id: str, body: RenderRequest):
         for key in ("waveform", "presentation", "typography"):
             if key in body.model_fields_set:
                 prepared[key] = dict(getattr(body, key) or {})
-        lines = [line.model_dump() for line in body.lines]
+        lines = [line.model_dump(exclude_none=True) for line in body.lines]
         export_options = {
             "output_dir": body.output_dir,
             "format": body.format,

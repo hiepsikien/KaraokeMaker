@@ -583,10 +583,24 @@ export function PresentationSettings({
             placeholder="Mặc định (0 hợp lệ)"
             onChange={(value) => patchTypography({ row_gap: value })}
           />
+          <OptionalNumberField
+            label="Cỡ phụ đề tiếng Anh"
+            value={typography.translation_size}
+            min={12}
+            max={120}
+            suffix="px"
+            placeholder="Tự động"
+            onChange={(value) => patchTypography({ translation_size: value })}
+          />
           <ColorField
             label="Màu chữ thường"
             value={typography.lyric_color}
             onChange={(value) => patchTypography({ lyric_color: value })}
+          />
+          <ColorField
+            label="Màu phụ đề tiếng Anh"
+            value={typography.translation_color}
+            onChange={(value) => patchTypography({ translation_color: value })}
           />
           <ColorField
             label="Màu chữ đã hát"

@@ -307,16 +307,33 @@ class SuiteCompileTests(unittest.TestCase):
         self.assertEqual(normal.count("afade=t=out"), 3)
 
     def test_instrumental_only_parses_string_flags(self) -> None:
-        false_project = project_from_fields(
-            {"kind": "suite", "instrumental_only": "false", "title": "A"},
+        karaoke = project_from_fields(
+            {
+                "kind": "suite",
+                "instrumental_only": "false",
+                "title": "A",
+                "chapters": [{"id": "ch01", "project": "a.karaoke.json"}],
+            },
             status="draft",
         )
-        true_project = project_from_fields(
-            {"kind": "suite", "instrumental_only": "true", "title": "B"},
+        instrumental = project_from_fields(
+            {
+                "kind": "suite",
+                "instrumental_only": "true",
+                "title": "B",
+                "chapters": [{"id": "ch01", "audio": "b.wav"}],
+            },
             status="draft",
         )
-        self.assertFalse(false_project["instrumental_only"])
-        self.assertTrue(true_project["instrumental_only"])
+        empty = project_from_fields(
+            {"kind": "suite", "instrumental_only": "true", "title": "C"},
+            status="draft",
+        )
+        self.assertFalse(karaoke["instrumental_only"])
+        self.assertTrue(karaoke["chapters"][0]["has_lyrics"])
+        self.assertTrue(instrumental["instrumental_only"])
+        self.assertFalse(instrumental["chapters"][0]["has_lyrics"])
+        self.assertFalse(empty["instrumental_only"])
 
     def test_audio_hash_separates_karaoke_and_instrumental_modes(self) -> None:
         from karaoke.suite import _audio_hash
@@ -602,6 +619,62 @@ class RenderBoundaryTests(unittest.TestCase):
         self.assertAlmostEqual(_display_start(layouts, 1, {1}), 5.0)
         self.assertEqual(cue_at(layouts, 2.0, {1})[0], "blank")
         self.assertEqual(cue_at(layouts, 4.0, {1})[0], "blank")
+
+    def test_chapter_start_always_counts_down_clamped_to_chapter_start(self) -> None:
+        from karaoke.render import cue_at
+
+        layouts = [
+            {"start": 0.0, "end": 1.0},
+            {"start": 10.0, "end": 11.0},
+            {"start": 12.0, "end": 13.0},
+        ]
+        starts = {1, 2}
+        times = {1: 6.0, 2: 11.5}
+        # No countdown before chapter 2 actually starts.
+        self.assertEqual(
+            cue_at(layouts, 5.9, starts, chapter_start_times=times)[0], "blank"
+        )
+        # Line at 10 is previewed with countdown starting at chapter start 6.
+        mode, layout, number = cue_at(
+            layouts, 7.0, starts, chapter_start_times=times
+        )
+        self.assertEqual(mode, "countdown")
+        self.assertIs(layout, layouts[1])
+        self.assertEqual(number, 3)
+        # Short intro: chapter 3 starts at 11.5 but line starts at 12; countdown
+        # begins immediately at 11.5 and never before 11.5.
+        self.assertEqual(
+            cue_at(layouts, 11.4, {2}, chapter_start_times=times)[0], "blank"
+        )
+        self.assertEqual(
+            cue_at(layouts, 11.6, {2}, chapter_start_times=times)[0], "countdown"
+        )
+        # Without chapter context the old no-countdown fallback is unchanged.
+        self.assertEqual(cue_at(layouts, 7.0, starts)[0], "blank")
+
+    def test_chapter_start_countdown_caps_previous_line_hold(self) -> None:
+        from karaoke.render import _display_end, cue_at
+
+        layouts = [
+            {"start": 0.0, "end": 1.0},
+            {"start": 1.5, "end": 2.5},
+        ]
+        starts = {1}
+        times = {1: 1.0}
+        # Previous line's +0.2s hold must be capped at chapter 2 countdown start.
+        self.assertAlmostEqual(
+            _display_end(layouts, 0, starts, chapter_start_times=times), 1.0
+        )
+        mode, layout, _number = cue_at(
+            layouts, 0.99, starts, chapter_start_times=times
+        )
+        self.assertEqual(mode, "sing")
+        self.assertIs(layout, layouts[0])
+        mode, layout, _number = cue_at(
+            layouts, 1.0, starts, chapter_start_times=times
+        )
+        self.assertEqual(mode, "countdown")
+        self.assertIs(layout, layouts[1])
 
     def test_above_lyrics_subtitle_uses_top_band(self) -> None:
         from PIL import Image

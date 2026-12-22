@@ -22,6 +22,8 @@ export type Outputs = {
   vocal?: string;
   instrumental?: string;
   single?: string;
+  /** Optional English subtitle track written next to the video. */
+  srt?: string;
   timing?: string;
   project?: string;
 };
@@ -288,6 +290,9 @@ export type Typography = {
   shadow: boolean;
   stroke: number;
   row_gap: number | null;
+  /** English subtitle size in px; null lets the renderer auto-fit. */
+  translation_size: number | null;
+  translation_color: string;
 };
 
 export const DEFAULT_COVER: CoverStyle = {
@@ -358,6 +363,8 @@ export const DEFAULT_TYPOGRAPHY: Typography = {
   shadow: true,
   stroke: 0,
   row_gap: null,
+  translation_size: null,
+  translation_color: "#e8e0d2",
 };
 
 export const OVERLAY_DEFAULTS: Record<OverlayKind, Record<string, number | string>> = {
@@ -443,6 +450,8 @@ export type SuiteChapter = {
   label: string;
   title: string;
   image: string;
+  /** Per-chapter mode: true = project with aligned lyrics, false = raw audio only. */
+  has_lyrics?: boolean;
   project: string;
   audio?: string;
 };

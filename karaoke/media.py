@@ -675,7 +675,18 @@ LINE_META_KEYS = (
     "supplemented",
     "chapter_id",
     "chapter_start",
+    "translation_en",
 )
+
+
+def normalize_translation_text(value, max_len: int = 600) -> str:
+    """One clean subtitle line: string, stripped, whitespace collapsed, clamped."""
+    if value is None:
+        return ""
+    text = " ".join(str(value).split())
+    if max_len and len(text) > max_len:
+        text = text[:max_len].rstrip()
+    return text
 
 
 def write_timing(path: Path, lines: list[dict]) -> None:
@@ -691,7 +702,13 @@ def write_timing(path: Path, lines: list[dict]) -> None:
             ],
         }
         for key in LINE_META_KEYS:
-            if key in line and line[key] is not None:
+            if key not in line or line[key] is None:
+                continue
+            if key == "translation_en":
+                value = normalize_translation_text(line[key])
+                if value:
+                    item[key] = value
+            else:
                 item[key] = line[key]
         payload.append(item)
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")

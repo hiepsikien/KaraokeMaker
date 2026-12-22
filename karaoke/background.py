@@ -78,7 +78,7 @@ OVERLAY_RENDER_VERSION = 1
 BACKGROUND_PRESET = "veryfast"
 BACKGROUND_DIR = Path(".karaoke-media") / "backgrounds"
 PICTURE_DIR = Path(".karaoke-media") / "pictures"
-PICTURE_BUILDER_VERSION = 4
+PICTURE_BUILDER_VERSION = 5
 SEGMENT_CACHE_ROOT = cache_root("segments")
 SEGMENT_CACHE_LIMIT_FILES = 200
 SEGMENT_CACHE_LIMIT_BYTES = 4_000_000_000
@@ -1719,6 +1719,7 @@ def _picture_identity(
             "end": float(line.get("end") or 0),
             "chapter_id": line.get("chapter_id") or "",
             "chapter_start": bool(line.get("chapter_start")),
+            "translation_en": line.get("translation_en") or "",
             "words": [
                 {
                     "text": word.get("text") or "",

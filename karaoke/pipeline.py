@@ -18,13 +18,14 @@ from karaoke.media import (
     IMAGE_SUFFIXES,
     LINE_META_KEYS,
     MediaError,
+    normalize_translation_text,
     probe_duration,
     safe_title,
     write_timing,
 )
 from karaoke.background import BackgroundRef, render_videos
 from karaoke.presentation import normalize_presentation
-from karaoke.profiles import normalize_profile_id
+from karaoke.profiles import get_profile, normalize_profile_id
 
 EXPORT_FORMATS = frozenset({"mp4", "mov", "mkv"})
 WHISPER_MODELS = frozenset({"tiny", "base", "small", "medium", "large-v2", "large"})
@@ -81,7 +82,13 @@ def normalize_edited_lines(lines: list[dict]) -> list[dict]:
             "words": words,
         }
         for key in LINE_META_KEYS:
-            if key in line and line[key] is not None:
+            if key not in line or line[key] is None:
+                continue
+            if key == "translation_en":
+                value = normalize_translation_text(line[key])
+                if value:
+                    cleaned_line[key] = value
+            else:
                 cleaned_line[key] = line[key]
         cleaned.append(cleaned_line)
     if not cleaned:
@@ -630,13 +637,20 @@ def normalize_export_format(raw: str | None) -> str:
     return fmt
 
 
-def unique_export_names(
+def resolve_export_names(
     output_dir: Path,
     stem: str,
     fmt: str,
     profile_id: str = "",
-) -> tuple[str, str]:
-    """Build video filenames with a timestamp suffix so re-exports never overwrite."""
+    *,
+    single_output: bool = False,
+) -> dict:
+    """Resolve collision-free video names and the shared ``.en.srt`` name.
+
+    The suffix checks both the video filenames and the subtitle file, so two
+    profiles or a previous English subtitle with the same timestamp never
+    overwrite one another.
+    """
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     ext = f".{fmt}"
     label = {
@@ -646,11 +660,40 @@ def unique_export_names(
     }.get(normalize_profile_id(profile_id), "")
     for index in range(0, 50):
         suffix = stamp if index == 0 else f"{stamp}-{index + 1}"
+        srt_name = f"{stem}{label} {suffix}.en.srt"
+        if single_output:
+            single_name = f"{stem}{label} {suffix}{ext}"
+            candidates = [single_name, srt_name]
+            if not any((output_dir / name).exists() for name in candidates):
+                return {
+                    "vocal": "",
+                    "instrumental": "",
+                    "single": single_name,
+                    "srt_name": srt_name,
+                }
+            continue
         vocal_name = f"{stem}{label} (có giọng) {suffix}{ext}"
         instrumental_name = f"{stem}{label} (không lời) {suffix}{ext}"
-        if not (output_dir / vocal_name).exists() and not (output_dir / instrumental_name).exists():
-            return vocal_name, instrumental_name
+        candidates = [vocal_name, instrumental_name, srt_name]
+        if not any((output_dir / name).exists() for name in candidates):
+            return {
+                "vocal": vocal_name,
+                "instrumental": instrumental_name,
+                "single": "",
+                "srt_name": srt_name,
+            }
     raise JobError("Không tạo được tên file xuất mới. Thử lại sau một giây.")
+
+
+def unique_export_names(
+    output_dir: Path,
+    stem: str,
+    fmt: str,
+    profile_id: str = "",
+) -> tuple[str, str]:
+    """Build video filenames with a timestamp suffix so re-exports never overwrite."""
+    names = resolve_export_names(output_dir, stem, fmt, profile_id)
+    return names["vocal"], names["instrumental"]
 
 
 def unique_single_export_name(
@@ -660,19 +703,97 @@ def unique_single_export_name(
     profile_id: str = "",
 ) -> str:
     """Filename for an instrumental-only video (no vocal/instrumental pair)."""
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    ext = f".{fmt}"
-    label = {
-        "portrait_1080x1920": " (dọc)",
-        "square_1080": " (vuông)",
-        "portrait_4x5": " (4x5)",
-    }.get(normalize_profile_id(profile_id), "")
-    for index in range(0, 50):
-        suffix = stamp if index == 0 else f"{stamp}-{index + 1}"
-        name = f"{stem}{label} {suffix}{ext}"
-        if not (output_dir / name).exists():
-            return name
-    raise JobError("Không tạo được tên file xuất mới. Thử lại sau một giây.")
+    names = resolve_export_names(
+        output_dir, stem, fmt, profile_id, single_output=True
+    )
+    return names["single"]
+
+
+def write_translated_srt(
+    destination: Path,
+    lines: list[dict],
+    *,
+    offset: float = 0.0,
+    max_end: float | None = None,
+    chapter_ranges: list[dict] | None = None,
+    log=None,
+) -> Path | None:
+    """Write the shared English ``.en.srt`` after video export; never fail the video."""
+    if not any(
+        normalize_translation_text(line.get("translation_en", ""))
+        for line in lines or []
+        if isinstance(line, dict)
+    ):
+        return None
+    try:
+        from karaoke.srt import write_english_srt
+
+        extra = {}
+        if chapter_ranges is not None:
+            extra["chapter_ranges"] = chapter_ranges
+        written = write_english_srt(
+            destination,
+            lines,
+            offset=float(offset or 0.0),
+            max_end=max_end,
+            **extra,
+        )
+    except Exception as error:
+        if log is not None:
+            log(f"Không ghi được phụ đề tiếng Anh .srt: {error}")
+        return None
+    if not written:
+        return None
+    if isinstance(written, (str, Path)):
+        return Path(written)
+    try:
+        return destination if destination.is_file() else None
+    except OSError:
+        return None
+
+
+def background_cover_seconds(background, fallback: float = 0.0) -> float:
+    """Actual cover duration in the rendered video (frames rounded to fps)."""
+    try:
+        fallback_value = float(fallback or 0.0)
+    except (TypeError, ValueError):
+        fallback_value = 0.0
+    if background is None:
+        return fallback_value
+    cover_frames = getattr(background, "cover_frames", None)
+    if cover_frames is None:
+        return fallback_value
+    try:
+        frames = float(cover_frames)
+        fps = float(getattr(background, "fps", 0) or 0)
+    except (TypeError, ValueError):
+        return fallback_value
+    if frames < 0 or fps <= 0:
+        return fallback_value
+    return frames / fps
+
+
+def _background_max_end(background, fallback_fps: float | None = None) -> float | None:
+    if background is None:
+        return None
+    total_frames = getattr(background, "total_frames", None)
+    fps = getattr(background, "fps", None)
+    try:
+        total = float(total_frames)
+    except (TypeError, ValueError):
+        return None
+    try:
+        rate = float(fps)
+    except (TypeError, ValueError):
+        rate = 0.0
+    if rate <= 0 and fallback_fps:
+        try:
+            rate = float(fallback_fps)
+        except (TypeError, ValueError):
+            rate = 0.0
+    if total <= 0 or rate <= 0:
+        return None
+    return total / rate
 
 
 def render_job(
@@ -710,7 +831,10 @@ def render_job(
     stem = safe_title(title)
     profile_id = normalize_profile_id(prepared.get("output_profile"))
     prepared["output_profile"] = profile_id
-    vocal_name, instrumental_name = unique_export_names(output_dir, stem, fmt, profile_id)
+    names = resolve_export_names(output_dir, stem, fmt, profile_id)
+    vocal_name = names["vocal"]
+    instrumental_name = names["instrumental"]
+    srt_name = names["srt_name"]
     cover, images = _images_for_render(prepared)
     try:
         timing_path = save_timing_file(timing_path_for(prepared), lines)
@@ -743,14 +867,18 @@ def render_job(
             progress=progress,
             log=log,
         )
+        background = None
         if isinstance(result, tuple):
             # Compatibility with older/test mocks.
             vocal_out, instrumental_out = result
             background_path = None
         else:
             vocal_out, instrumental_out = result.vocal, result.instrumental
-            prepared["background_render"] = result.background.to_project()
-            background_path = result.background.path
+            background = result.background
+            to_project = getattr(background, "to_project", None)
+            if callable(to_project):
+                prepared["background_render"] = to_project()
+            background_path = getattr(background, "path", None)
     except (MediaError, JobError):
         raise
     except Exception as error:
@@ -765,6 +893,17 @@ def render_job(
     }
     if background_path is not None:
         outputs["background"] = str(background_path)
+    srt_path = write_translated_srt(
+        output_dir / srt_name,
+        lines,
+        offset=background_cover_seconds(
+            background, float(prepared.get("cover_duration") or 0.0)
+        ),
+        max_end=_background_max_end(background, get_profile(profile_id).fps),
+        log=log,
+    )
+    if srt_path is not None:
+        outputs["srt"] = str(srt_path)
     try:
         project_path = sync_project_file(prepared, lines=lines, status="exported", outputs=outputs)
         outputs["project"] = str(project_path)

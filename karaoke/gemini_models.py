@@ -4,3 +4,4 @@ from __future__ import annotations
 
 DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
 AUDIO_MODELS = frozenset({DEFAULT_GEMINI_MODEL})
+TEXT_MODELS = frozenset({DEFAULT_GEMINI_MODEL})
